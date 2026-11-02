@@ -592,7 +592,7 @@ The owner follows P7.5 here. The table is updated with every batch; the detailed
 | 4. Control Graph | ✅ Done, including the 15-second cache (DEV-001 closed) | `p7.5-control-graph-design.md`; `eabf0e1`, `6e381db`, `d3104e5` |
 | 5. Investigation workspace | ✅ Done: workspace, containment, incident package and response targets (SLA, no defaults) | `p7.5-investigation-workspace-design.md` |
 | 6. Decision explainability | ✅ Explanation card done (`d6cbc2f`); it is also reused in the workspace | same design |
-| 7. Safe change management | 🔨 **In progress**: design approved and reviewed; step 1 (diff and compare), step 2 (base check, safe publishing, rebase) and step 3 (impact preview) done; next step 4, fingerprints, append-only history and export | `p7.5-safe-change-design.md`; `dc0aa2a`, `c95c573`, `5da43e0` |
+| 7. Safe change management | 🔨 **In progress**: design approved and reviewed; step 1 (diff and compare), step 2 (base check, safe publishing, rebase), step 3 (impact preview) and step 4 (fingerprints, append-only history, export) done; next step 5, the history page and rollback information | `p7.5-safe-change-design.md`; `dc0aa2a`, `c95c573`, `5da43e0`, `b8bf900` |
 | 8. Unified action inbox | Not started | |
 | 9. Help and explanation | Not started | |
 | 10. Design quality | Partly done: console design v2 `52c0d93`. **Next after 5 and 6:** visual-regression tests and performance budgets (owner's order) | |
@@ -1050,6 +1050,39 @@ Nothing was pushed, published or deployed.
 - **Frontend:** 268 unit tests, type check, lint and build passed. The new tests cover the counts and their links, the digest sent with approval, the explicit confirmation when the preview fails, and the plain-language helpers.
 - **Playwright:** 80 passed, 0 flaky. The approval test now checks that the preview loads before approval and that the history records the approver saw the same preview.
 - **Screenshots** at 1440 and 390 px. Empty and populated (served by route interception) states reviewed; numbers in the count tiles sat at different heights when labels wrapped, and "Gateways: receive it" showed with no gateways. Both fixed.
+
+Nothing was pushed, published or deployed.
+
+**P7.5 item 7, step 4: immutable policy evidence, 2026-11-02, commit `b8bf900`.** A published policy version, and the record of how it got there, can no longer be changed without it showing.
+- **Fingerprints.** A version's content is fingerprinted at submit (`content_fingerprint`) and again at approval (`approved_fingerprint`). They use the same function as decision records, so "decided by version 6" can be checked against exactly that content. Approval is refused (`fingerprint_mismatch`) if the content changed after submit. The approval event names the fingerprint.
+- **Honest labels for what predates this:** an org's imported first version is labelled `seeded`. Every other existing version is fingerprinted at upgrade and labelled `upgrade` with the date, never as if taken at submit or approval. The page says "taken at upgrade on <date>, not at approval".
+- **Triggers** (SQLite at startup, PostgreSQL migration `20261102_41`):
+  - events refuse UPDATE;
+  - a version's identity (id, number, org, author, creation time, base) never changes;
+  - its content is frozen once it leaves DRAFT;
+  - its status only moves forward (DRAFT → PENDING_APPROVAL or SUPERSEDED; PENDING_APPROVAL → PUBLISHED, REJECTED or SUPERSEDED; PUBLISHED → ARCHIVED);
+  - fingerprints and approval columns are written once.
+
+  DELETE stays possible, as organization deletion needs.
+- **Hash chain per org** over `policy_change_events` (`previous_hash`, `event_hash`). Writers are serialized per org (a PostgreSQL advisory lock; SQLite takes the write lock first), so the chain never forks. Existing events are chained at upgrade and labelled so. `GET /policy-versions/integrity` recomputes the chain and names the first broken event and why (rewritten, or deleted/reordered). Removing the newest events is detectable only against a head hash recorded earlier; every export carries it.
+- **Change record export** (`POST /policy-versions/{id}/change-record`, any read role, also while offboarding). One version's content and fingerprints, its change against its base, the impact at approval and acknowledged conflicts, the checks now, every event with its chain hashes and stored actor (so anyone can re-verify the links), and the chain status, with a SHA-256 manifest. Each export is recorded as a chained `EXPORTED` event. The review page has an "Export change record" button and shows the fingerprint and its label.
+- **Tests that tamper on purpose** (proving tampering is detected) lift the triggers through `backend/tests/integrity_bypass.py`, which only tests can reach. A test checks that no application module mentions it.
+
+**Verification run:**
+- **Backend:** 1034 passed (578 + 456, in two halves).
+- **New tests:** `test_policy_evidence.py`, 24 tests. They cover:
+  - fingerprints at submit and approval, equal to the decision-record function, and on decisions under the published version; the seeded label; none on drafts; changed content refused at approval;
+  - each trigger rule (identity, content, four illegal status moves, set-once columns, append-only events), with drafts still editable and deletion still possible;
+  - the chain: intact, a rewritten event, a deleted event, one chain per org, and 12 concurrent writers that never fork it;
+  - the upgrade labels;
+  - the migration hashing exactly as the application;
+  - the export: verifiable manifest and chain links, recorded, another org's version 404, allowed while offboarding while drafting is refused;
+  - the bypass unreachable from application code.
+- **Mutation checks:** 21 of 21 caught: the fingerprints at submit and approval and the approval check; the chain's link to its head, its write lock, the link check and the actor in the hash; each of the five trigger rules; the forward-only status map; the upgrade labels, approved fingerprints only for approved versions, and the backfill running; the export being recorded, in order, a read, and allowed while offboarding; the seeded label.
+- **PostgreSQL:** migration 41 rehearsed on postgres:17 with two orgs' existing versions in every status and events. Every fingerprint and both chains verified with the application's own functions. Each forbidden change was refused (event update, submitted content, ARCHIVED → PUBLISHED, rewriting an approved fingerprint) while a draft edit and PUBLISHED → ARCHIVED went through. A live append after the upgrade kept the chain intact. Down (columns and triggers gone) and up again (re-chained, intact). Per test on a fresh database: 144 run (evidence, impact, safe publishing, policy change, governance, explanation, Control Graph, including the two tamper tests through the bypass), 141 passed and 3 skipped (SQLite-only by design: the startup backfill and duplicate repair, which PostgreSQL does in migrations, and the thread test). The advisory lock was checked separately: 24 concurrent writers on PostgreSQL, chain intact.
+- **Frontend:** 270 unit tests, type check, lint and build passed (fingerprint labels, the export).
+- **Playwright:** 80 passed, 0 flaky. The approval test also checks the fingerprint "taken at approval", downloads the change record and confirms the chain is intact.
+- **Screenshots** at 1440 and 390 px: the fingerprint hash broke mid-string on a phone, fixed. Noted for step 5: on an already-published version the checks list shows "Identical to the published version" as a failure (step 2 behaviour); checks will show only for drafts and pending versions.
 
 Nothing was pushed, published or deployed.
 
