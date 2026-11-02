@@ -69,3 +69,97 @@ export function describeSide(side: RuleChange["before"], kind: RuleChange["kind"
   if (kind === "added" && which === "before") return "Not in the policy"
   return "Not in the policy (blocked)"
 }
+
+/* --- Impact preview (P7.5 item 7, step 3) ------------------------------------------------------ */
+
+export type Capped<T> = { items: T[]; total: number; more: number }
+export type AgentEntry = { agent_name: string; tools: string[] }
+export type ToolImpact = { action: string; from: Decision; to: Decision; requests: number; agents: number; emergency_disabled: boolean }
+export type PendingImpact = { request_id: string; agent_name: string; action: string; requested_at: string; would_be: Decision }
+export type IncidentImpact = { alert_id: string; title: string; severity: string; status: string; request_id: string; action: string; decided: Decision; would_be: Decision }
+export type GatewayImpact = { node_id: string; name: string; last_seen_at: string | null; silent: boolean; old_version_valid_until_at_most: string | null }
+export type RolloutEffect = "keeps_its_version" | "ends_on_publish" | "stages_this_version" | "not_applying"
+export type VersionRef = { policy_id: string | null; version_number: number | null; status: string }
+
+export type Impact = {
+  version: VersionRef
+  against: VersionRef
+  generated_at: string
+  window: { since: string; until: string | null; retained_from: string; default: boolean }
+  summary: string
+  identical: boolean
+  changed_tools: string[]
+  agents: {
+    affected: Capped<AgentEntry>
+    excluded: Record<"suspended" | "emergency_disabled" | "credential_revoked" | "in_rollout", Capped<AgentEntry>>
+    basis: "scopes" | "thresholds"
+  }
+  requests: {
+    in_window: number
+    replayed: number
+    changed: number
+    excluded: Record<"refused" | "dry_run" | "not_executable" | "in_rollout", number>
+    transitions: { from: Decision; to: Decision; requests: number }[]
+    tools: ToolImpact[]
+    more_tools: number
+    truncated: boolean
+  }
+  pending_approvals: Capped<PendingImpact> & { note: string | null }
+  incidents: { affected: Capped<IncidentImpact>; open: number; unlinked: number }
+  thresholds: (ThresholdChange & { agents_newly_over: number; agent_names: string[] })[]
+  gateways: { active: number; silent: number; nodes: GatewayImpact[] }
+  rollout: { rollout_id: string; percentage: number; effect: RolloutEffect; version_number: number | null; version_status: string | null } | null
+  emergency: { global_deny: boolean; disabled_tools: string[] }
+  limitations: string[]
+  digest: string
+}
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString()} ${count === 1 ? one : many}`
+
+/** "30 ALLOW → ASK, 7 ALLOW → BLOCK", or null when nothing is decided differently. */
+export function describeTransitions(transitions: Impact["requests"]["transitions"]): string | null {
+  if (!transitions.length) return null
+  return transitions.map((item) => `${item.requests.toLocaleString()} ${item.from} → ${item.to}`).join(", ")
+}
+
+/** The requests that were not replayed, and why, as one sentence (null when none). */
+export function describeExcluded(excluded: Impact["requests"]["excluded"]): string | null {
+  const parts = [
+    excluded.refused && `${plural(excluded.refused, "refused request")} (emergency control or suspension)`,
+    excluded.dry_run && plural(excluded.dry_run, "dry run"),
+    excluded.not_executable && `${plural(excluded.not_executable, "request")} for tools GreyGuard cannot execute`,
+    excluded.in_rollout && `${plural(excluded.in_rollout, "request")} from agents kept on a rollout`,
+  ].filter(Boolean)
+  return parts.length ? `Not replayed: ${parts.join("; ")}.` : null
+}
+
+/** What publication does to the active rollout, in one sentence. */
+export function describeRollout(rollout: Impact["rollout"], inRollout: number, thisVersion: number): string | null {
+  if (!rollout) return null
+  const v = rollout.version_number == null ? "an unknown version" : `version ${rollout.version_number}`
+  switch (rollout.effect) {
+    case "keeps_its_version":
+      return `${plural(inRollout, "agent")} in the active rollout keep ${v}: publication does not change rollouts.`
+    case "stages_this_version":
+      return `${plural(inRollout, "agent")} in the active rollout already use version ${thisVersion}; nothing changes for them.`
+    case "ends_on_publish":
+      return `The active rollout stages the published ${v}; approval archives that version and ends the rollout, so its agents move to version ${thisVersion}.`
+    case "not_applying":
+      return `The active rollout stages ${v}, which is ${(rollout.version_status ?? "no longer valid").toLowerCase().replace("_", " ")}; it no longer decides anything, so its agents already use the published version.`
+  }
+}
+
+/** One gateway's line: when it picks up the new version, and how long it may keep the old one. */
+export function describeGateway(node: GatewayImpact, thisVersion: number, formatDate: (value: string) => string): string {
+  if (node.silent) return "Past its offline allowance: it denies every request until it refreshes, then receives this version."
+  const until = node.old_version_valid_until_at_most
+  return `Receives version ${thisVersion} at its next refresh${until ? `; if it cannot refresh, its current bundle expires by ${formatDate(until)} at the latest` : ""}.`
+}
+
+/** A link to the tool requests behind a count: same tool, same window. Not filtered by decision,
+ * because the preview compares with the current policy, and a request may have been recorded under an older one. */
+export function requestsLink(action: string, since: string, until: string | null): string {
+  const query = new URLSearchParams({ q: action, since })
+  if (until) query.set("until", until)
+  return `/requests?${query.toString()}`
+}

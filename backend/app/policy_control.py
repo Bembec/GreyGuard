@@ -510,7 +510,7 @@ def end_rollouts(connection, policy_ids, actor, reason, *, org_id):
     return ended
 
 
-def approve_policy(policy_id, actor, *, org_id, acknowledge_conflicts=False):
+def approve_policy(policy_id, actor, *, org_id, acknowledge_conflicts=False, impact_note=None):
     """Publish an approved policy and archive the version it was based on, as one compare-and-swap.
 
     Publishing *is* enforcement: main.evaluate_action() reads the agent's org's published policy
@@ -556,6 +556,9 @@ def approve_policy(policy_id, actor, *, org_id, acknowledge_conflicts=False):
         if conflicts:
             add_policy_event(connection, policy_id, actor, "CONFLICTS_ACKNOWLEDGED",
                              "; ".join(f"{item['code']} on {item['action']}" for item in conflicts), org_id=org_id)
+        if impact_note:
+            # What the impact preview said at approval, and whether the approver saw it (step 3).
+            add_policy_event(connection, policy_id, actor, "IMPACT_AT_APPROVAL", impact_note, org_id=org_id)
         add_policy_event(connection, policy_id, actor, "APPROVED_AND_PUBLISHED", "Approved policy became the active enforcement version.", org_id=org_id)
         end_rollouts(connection, [published["policy_id"]], actor, "the version it staged was archived", org_id=org_id)
     return get_policy_version(policy_id, org_id=org_id)
@@ -602,7 +605,7 @@ def simulate_policy(policy_id, action, has_scope=True, suspended=False, current_
     """Evaluate a policy without changing enforcement or agent state."""
     policy = get_policy_version(policy_id, org_id=org_id)
     configured = policy["permissions"].get(action, "BLOCK")
-    risk_added = policy["risk_weights"].get(action, 40)
+    risk_added = policy["risk_weights"].get(action, 50)  # as enforcement: an unlisted tool weighs 50
     decision = "REFUSED" if suspended else (configured if has_scope else "BLOCK")
     projected_risk = min(current_risk + (risk_added if decision in {"ASK", "BLOCK"} else 0), 10_000)
     return {

@@ -277,6 +277,11 @@ def initialize_database():
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_audit_events_org_time ON audit_events (org_id, timestamp)"
         )
+        # P7.5 safe change management, step 3: the impact preview counts an org's requests in a
+        # window, after org_id exists on legacy tables (PostgreSQL: migration 20261102_40).
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tool_requests_org_time ON tool_requests (org_id, timestamp)"
+        )
 
     # Archive metadata (D6): retired agents keep their record as history and free plan capacity.
     sqlite3.ensure_columns(database_path, "agent_identities", sqlite3.ARCHIVE_COLUMNS)

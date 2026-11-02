@@ -2,8 +2,9 @@ import { expect, test, type Page } from "./fixtures"
 
 import { adminSession, openWithSession } from "./session"
 
-// P7.5 item 7, step 2: four-eyes across the change, approval by a second Platform Administrator,
-// a stale change refused until rebased, and a rejection that requires a reason.
+// P7.5 item 7, steps 2 and 3: four-eyes across the change, approval by a second Platform Administrator
+// after the impact preview (recorded with the approval), a stale change refused until rebased, and a
+// rejection that requires a reason.
 // Changes risk weights only, so enforcement for the rest of the suite is untouched.
 
 const SECOND_EMAIL = "e2e-second-approver@example.com"
@@ -62,10 +63,18 @@ test("a change needs a second administrator, a stale change must be rebased, and
   ])
   await expect(other.getByRole("heading", { level: 1 })).not.toHaveText(/Every action passes/i, { timeout: 15_000 })
   await other.goto(`/policies/changes/${first}`)
+  // The impact preview loads before approval opens, with its counts and how they are counted.
+  const preview = other.getByTestId("impact-preview")
+  await expect(preview.getByLabel("Impact counts")).toBeVisible()
+  await expect(preview.getByText("Requests changed")).toBeVisible()
+  await expect(preview.getByRole("heading", { name: "How this is counted" })).toBeVisible()
   const ack = other.getByRole("checkbox", { name: /conflict findings/ })
   if (await ack.count()) await ack.check()
   await other.getByRole("button", { name: "Approve and publish" }).click()
   await expect(other.getByTestId("change-meta")).toContainText("PUBLISHED")
+  const history = (await call(`/policy-versions/${first}/history`)).body.events as { event_type: string; note: string }[]
+  const recorded = history.find((event) => event.event_type === "IMPACT_AT_APPROVAL")
+  expect(recorded?.note).toContain("The approver saw this same preview.")
 
   // The other pending change is now stale: approval is refused until it is rebased.
   await other.goto(`/policies/changes/${second}`)

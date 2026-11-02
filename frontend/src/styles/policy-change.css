@@ -47,3 +47,38 @@
 .policy-change__note { display: grid; gap: 0.4rem; margin-top: 0.8rem; }
 .policy-change__note label { color: #cbd5e1; font-size: 0.82rem; }
 .policy-change__note textarea { min-height: 4.5rem; padding: 0.45rem 0.55rem; border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 8px; color: #f1f5f9; background: #020617; font: inherit; resize: vertical; }
+/* Impact preview (P7.5 item 7, step 3) */
+.policy-impact__lede { margin: 0; color: var(--gg-text-muted); font-size: 0.84rem; }
+.policy-impact__stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.6rem; margin: 0; }
+.policy-impact__stat { display: grid; grid-template-rows: auto 1fr; align-content: start; gap: 0.35rem; padding: 0.7rem 0.8rem; border: 1px solid rgba(148, 163, 184, 0.16); border-radius: var(--gg-radius-sm); background: rgba(2, 6, 23, 0.35); }
+.policy-impact__stat dt { display: flex; gap: 0.4rem; align-items: center; color: var(--gg-text-muted); font-size: 0.76rem; font-weight: 700; }
+.policy-impact__stat dt svg { flex: none; color: #67e8f9; }
+.policy-impact__stat dd { display: grid; gap: 0.15rem; margin: 0; }
+.policy-impact__stat dd strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.policy-impact__stat dd span { color: var(--gg-text-muted); font-size: 0.76rem; }
+.policy-impact__stat.is-warn { border-color: rgba(251, 191, 36, 0.35); }
+.policy-impact__stat.is-warn dt svg { color: #fcd34d; }
+.policy-impact__block { display: grid; gap: 0.5rem; padding-top: 0.8rem; border-top: 1px solid rgba(148, 163, 184, 0.12); font-size: 0.86rem; }
+.policy-impact__block h3, .policy-impact__limits h3 { margin: 0; font-size: 0.86rem; }
+.policy-impact__block p { margin: 0; }
+.policy-impact__muted { color: var(--gg-text-muted); font-size: 0.82rem; }
+.policy-impact__table td:nth-of-type(n + 3) { font-variant-numeric: tabular-nums; }
+.policy-impact__flag { margin-left: 0.5rem; padding: 0.05rem 0.4rem; border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 999px; color: #fde68a; font-size: 0.7rem; font-weight: 700; }
+.policy-impact__chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+.policy-impact__chips li { display: inline-flex; gap: 0.4rem; align-items: baseline; padding: 0.2rem 0.55rem; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 999px; }
+.policy-impact__chips li span { color: var(--gg-text-muted); font-size: 0.76rem; }
+.policy-impact__list { display: grid; gap: 0.3rem; margin: 0; padding-left: 1.1rem; }
+.policy-impact__list li span { color: var(--gg-text-muted); }
+.policy-impact__more { color: var(--gg-text-muted); list-style: none; }
+.policy-impact__caveat { display: flex; gap: 0.45rem; align-items: flex-start; color: #fde68a; font-size: 0.82rem; }
+.policy-impact__caveat svg { flex: none; margin-top: 0.15rem; }
+.policy-impact__limits { padding-top: 0.8rem; border-top: 1px solid rgba(148, 163, 184, 0.12); color: var(--gg-text-muted); font-size: 0.8rem; }
+.policy-impact__limits ul { margin: 0.35rem 0 0; padding-left: 1.1rem; }
+@media (max-width: 680px) {
+  .policy-impact__stats { grid-template-columns: 1fr 1fr; }
+  .policy-impact__table td:nth-of-type(1) { color: inherit; font-size: inherit; }
+  .policy-impact__table td:nth-of-type(1)::before { content: "Now: "; color: var(--gg-text-muted); }
+  .policy-impact__table td:nth-of-type(2)::before { content: "Would be: "; color: var(--gg-text-muted); }
+  .policy-impact__table td:nth-of-type(3)::before { content: "Requests: "; color: var(--gg-text-muted); }
+  .policy-impact__table td:nth-of-type(4)::before { content: "Agents: "; color: var(--gg-text-muted); }
+}

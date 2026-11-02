@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ToastProvider } from "../context/ToastContext"
-import { describeItem, describeSide, describeValue, type Checks, type Review, type VersionLabel } from "../lib/policyChange"
+import { describeExcluded, describeGateway, describeItem, describeRollout, describeSide, describeTransitions, describeValue, requestsLink, type Checks, type Impact, type Review, type VersionLabel } from "../lib/policyChange"
 import PolicyChangePage from "../pages/PolicyChangePage"
 
 const label = (n: number, status: string, id = `p${n}`): VersionLabel => ({ policy_id: id, version_number: n, status, change_summary: `v${n}`,
@@ -28,7 +28,28 @@ const REVIEW: Review = {
   unchanged_rules: 7, identical: false, summary: "1 rule more restrictive, 1 tool added, 1 threshold changed.",
 }
 
+const empty = { items: [], total: 0, more: 0 }
+const IMPACT: Impact = {
+  version: { policy_id: "p3", version_number: 3, status: "PENDING_APPROVAL" }, against: { policy_id: "p2", version_number: 2, status: "PUBLISHED" },
+  generated_at: "2026-11-02T10:00:00+00:00",
+  window: { since: "2026-10-03T10:00:00+00:00", until: null, retained_from: "2025-10-28T10:00:00+00:00", default: true },
+  summary: "1 rule more restrictive.", identical: false, changed_tools: ["send_email"],
+  agents: { affected: { items: [{ agent_name: "mailer", tools: ["send_email"] }], total: 1, more: 0 },
+    excluded: { suspended: { items: [{ agent_name: "frozen", tools: ["send_email"] }], total: 1, more: 0 }, emergency_disabled: empty, credential_revoked: empty, in_rollout: empty },
+    basis: "scopes" },
+  requests: { in_window: 40, replayed: 37, changed: 30, excluded: { refused: 2, dry_run: 1, not_executable: 0, in_rollout: 0 },
+    transitions: [{ from: "ALLOW", to: "BLOCK", requests: 30 }],
+    tools: [{ action: "send_email", from: "ALLOW", to: "BLOCK", requests: 30, agents: 1, emergency_disabled: false }], more_tools: 0, truncated: false },
+  pending_approvals: { items: [{ request_id: "r9", agent_name: "mailer", action: "send_email", requested_at: "2026-11-02T09:00:00+00:00", would_be: "BLOCK" }], total: 1, more: 0,
+    note: "Execution checks the decision recorded when the request was made, so an approval given after this change is published still lets the request run." },
+  incidents: { affected: { items: [{ alert_id: "a1", title: "ALLOW detected for mailer", severity: "HIGH", status: "OPEN", request_id: "r1", action: "send_email", decided: "ALLOW", would_be: "BLOCK" }], total: 1, more: 0 }, open: 3, unlinked: 1 },
+  thresholds: [], gateways: { active: 1, silent: 0, nodes: [{ node_id: "n1", name: "edge-1", last_seen_at: "2026-11-02T09:59:00+00:00", silent: false, old_version_valid_until_at_most: "2026-11-02T10:59:00+00:00" }] },
+  rollout: null, emergency: { global_deny: false, disabled_tools: [] },
+  limitations: ["Only the rule is replayed."], digest: "abc123",
+}
+
 const fetchMock = vi.fn()
+let impactReply: { status: number; body: unknown } = { status: 200, body: IMPACT }
 
 function serve(review: Review | null, status = 200, writes: Record<string, { status: number; body: unknown }> = {}) {
   fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -38,6 +59,7 @@ function serve(review: Review | null, status = 200, writes: Record<string, { sta
       const reply = key ? writes[key] : { status: 200, body: label(3, "PUBLISHED") }
       return { ok: reply.status < 400, status: reply.status, json: async () => reply.body }
     }
+    if (path.includes("/impact")) return { ok: impactReply.status < 400, status: impactReply.status, json: async () => impactReply.body }
     if (path.includes("/compare")) return { ok: true, status: 200, json: async () => ({ ...REVIEW, from: label(1, "ARCHIVED"), to: REVIEW.version, rules: [], thresholds: [], identical: true, summary: "No change: the content is identical." }) }
     if (path.endsWith("/policy-versions")) return { ok: true, status: 200, json: async () => ({ versions: [label(3, "PENDING_APPROVAL"), label(2, "PUBLISHED"), label(1, "ARCHIVED")] }) }
     return { ok: status < 400, status, json: async () => review ?? { detail: "Policy version not found." } }
@@ -51,7 +73,7 @@ function renderPage() {
   </MemoryRouter></ToastProvider></QueryClientProvider>)
 }
 
-beforeEach(() => { fetchMock.mockReset(); vi.stubGlobal("fetch", fetchMock) })
+beforeEach(() => { fetchMock.mockReset(); impactReply = { status: 200, body: IMPACT }; vi.stubGlobal("fetch", fetchMock) })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("the policy change review", () => {
@@ -101,6 +123,7 @@ describe("the policy change review", () => {
     serve({ ...REVIEW, checks: { ...CHECKS, conflicts: [{ action: "send_email", severity: "HIGH", code: "HIGH_RISK_ALLOWED", detail: "High-risk action is allowed without approval." }] } })
     renderPage()
     const approve = await screen.findByRole("button", { name: "Approve and publish" }) as HTMLButtonElement
+    await screen.findByLabelText("Impact counts")
     expect(approve.disabled).toBe(true)
     fireEvent.click(screen.getByRole("checkbox"))
     expect(approve.disabled).toBe(false)
@@ -148,5 +171,57 @@ describe("the policy change review", () => {
     expect(describeItem("threshold:max_risk_score")).toBe("Risk-score limit")
     expect(describeValue(["ALLOW", 10])).toBe("ALLOW · 10")
     expect(describeValue(null)).toBe("Not in the policy")
+  })
+})
+
+describe("the impact preview", () => {
+  it("shows the counts, the records behind them, and what is not counted", async () => {
+    serve(REVIEW)
+    renderPage()
+    const counts = await screen.findByLabelText("Impact counts")
+    expect(within(counts).getByText("Requests changed").closest("div")!.textContent).toContain("30decided differently, of 37 replayed")
+    const tool = screen.getByRole("link", { name: "send_email" })
+    expect(tool.getAttribute("href")).toBe(requestsLink("send_email", IMPACT.window.since, null))
+    expect(screen.getByRole("link", { name: "mailer" }).getAttribute("href")).toBe("/agents/mailer")
+    expect(screen.getByRole("link", { name: "ALLOW detected for mailer" }).getAttribute("href")).toBe("/incidents/a1")
+    expect(screen.getByText(/Not counted: 1 suspended/)).toBeTruthy()
+    expect(screen.getByText(/1 open incident has no exact link to a request/)).toBeTruthy()
+    expect(screen.getByText(/still lets the request run/)).toBeTruthy()
+    expect(screen.getByText("Only the rule is replayed.")).toBeTruthy()
+  })
+
+  it("sends the digest of the preview the approver saw", async () => {
+    serve(REVIEW)
+    renderPage()
+    await screen.findByLabelText("Impact counts")
+    fireEvent.click(screen.getByRole("button", { name: "Approve and publish" }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => String(url).includes("/approve?acknowledge_conflicts=false&impact_digest=abc123") && (init as RequestInit).method === "POST")).toBe(true))
+  })
+
+  it("lets an approval go ahead without a preview only after an explicit confirmation", async () => {
+    impactReply = { status: 500, body: { detail: "boom" } }
+    serve(REVIEW)
+    renderPage()
+    expect(await screen.findByText(/could not be loaded: boom/)).toBeTruthy()
+    const approve = screen.getByRole("button", { name: "Approve and publish" }) as HTMLButtonElement
+    expect(approve.disabled).toBe(true)
+    fireEvent.click(screen.getByLabelText(/I want to approve without it/))
+    expect(approve.disabled).toBe(false)
+    fireEvent.click(approve)
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes("without_preview=true"))).toBe(true))
+  })
+
+  it("describes transitions, exclusions, rollouts and gateways plainly", () => {
+    expect(describeTransitions([{ from: "ALLOW", to: "ASK", requests: 30 }, { from: "ALLOW", to: "BLOCK", requests: 7 }])).toBe("30 ALLOW → ASK, 7 ALLOW → BLOCK")
+    expect(describeTransitions([])).toBeNull()
+    expect(describeExcluded({ refused: 0, dry_run: 0, not_executable: 0, in_rollout: 0 })).toBeNull()
+    expect(describeExcluded({ refused: 1, dry_run: 2, not_executable: 0, in_rollout: 0 })).toBe("Not replayed: 1 refused request (emergency control or suspension); 2 dry runs.")
+    const rollout = { rollout_id: "r", percentage: 10, version_number: 4, version_status: "PENDING_APPROVAL" }
+    expect(describeRollout({ ...rollout, effect: "keeps_its_version" }, 2, 5)).toBe("2 agents in the active rollout keep version 4: publication does not change rollouts.")
+    expect(describeRollout({ ...rollout, effect: "not_applying", version_status: "REJECTED" }, 0, 5)).toMatch(/which is rejected; it no longer decides anything/)
+    expect(describeRollout(null, 0, 5)).toBeNull()
+    const node = { node_id: "n", name: "edge", last_seen_at: null, silent: true, old_version_valid_until_at_most: null }
+    expect(describeGateway(node, 5, String)).toMatch(/denies every request until it refreshes/)
+    expect(describeGateway({ ...node, silent: false, old_version_valid_until_at_most: "T" }, 5, String)).toBe("Receives version 5 at its next refresh; if it cannot refresh, its current bundle expires by T at the latest.")
   })
 })

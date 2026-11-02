@@ -30,7 +30,7 @@ def test_policy_simulation_has_no_side_effects(policy_database):
 def test_unknown_action_fails_closed(policy_database):
     result = policy_control.simulate_policy(policy_database["policy_id"], "unknown_tool", org_id="org_default")
     assert result["decision"] == "BLOCK"
-    assert result["risk_added"] == 40
+    assert result["risk_added"] == 50  # the same weight enforcement adds for an unlisted tool (main.evaluate_action)
 
 
 def test_policy_test_cases_execute(policy_database):

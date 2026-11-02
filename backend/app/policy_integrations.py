@@ -190,6 +190,13 @@ def update_rollout(rollout_id, status, percentage, actor, *, org_id):
     return get_rollout(rollout_id, org_id=org_id)
 
 
+def rollout_includes(agent_name, allowlist, percentage) -> bool:
+    """Whether a rollout selects this agent: named in its allowlist, or in its deterministic
+    percentage bucket. Shared by enforcement and the impact preview, so they never disagree."""
+    bucket = int(hashlib.sha256(agent_name.encode()).hexdigest()[:8], 16) % 100
+    return agent_name in allowlist or bucket < percentage
+
+
 def effective_rollout_policy(agent_name, *, org_id):
     """Return the staged policy selected deterministically for an agent, from its own org's
     active rollout only - one org's rollout can never change another org's enforcement."""
@@ -197,9 +204,7 @@ def effective_rollout_policy(agent_name, *, org_id):
         row = connection.execute("SELECT * FROM policy_rollouts WHERE status='ACTIVE' AND org_id=? ORDER BY created_at DESC LIMIT 1", (org_id,)).fetchone()
     if row is None:
         return None
-    allowlist = json.loads(row["agent_allowlist_json"])
-    bucket = int(hashlib.sha256(agent_name.encode()).hexdigest()[:8], 16) % 100
-    if agent_name not in allowlist and bucket >= row["percentage"]:
+    if not rollout_includes(agent_name, json.loads(row["agent_allowlist_json"]), row["percentage"]):
         return None
     staged = get_policy_version(row["policy_id"], org_id=org_id)
     # A rollout applies only while its version is pending or published (owner decision,

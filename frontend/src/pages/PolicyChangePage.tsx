@@ -5,10 +5,12 @@ import { Link, useNavigate, useParams } from "react-router-dom"
 
 import { EmptyState, ErrorState, LoadingState } from "../components/AsyncState"
 import { ConfirmDialog } from "../components/ConfirmDialog"
+import { ImpactPreview } from "../components/policyChange/ImpactPreview"
 import { PageHeader } from "../components/page/PageHeader"
 import { useToast } from "../context/ToastContext"
-import { useUrlParam } from "../hooks/useUrlState"
-import { describeItem, describeSide, describeValue, KIND_LABEL, type Checks, type Comparison, type Diff, type RebaseConflict, type Review, type VersionLabel } from "../lib/policyChange"
+import { useTimeRangeParam, useUrlParam } from "../hooks/useUrlState"
+import { describeItem, describeSide, describeValue, KIND_LABEL, type Checks, type Comparison, type Diff, type Impact, type RebaseConflict, type Review, type VersionLabel } from "../lib/policyChange"
+import { rangeKey, rangeQuery } from "../lib/timeRange"
 import "../styles/policy-change.css"
 
 const API = import.meta.env.VITE_API_BASE_URL ?? "/api"
@@ -98,15 +100,38 @@ export default function PolicyChangePage() {
   const { pushToast } = useToast()
   const [compareWith, setCompareWith] = useUrlParam("compare", "published")
   const [acknowledged, setAcknowledged] = useState(false)
+  const [withoutPreview, setWithoutPreview] = useState(false)
+  const [range, setRange] = useTimeRangeParam("30d")
   const [rejecting, setRejecting] = useState(false)
   const [note, setNote] = useState("")
   const [mergeConflicts, setMergeConflicts] = useState<RebaseConflict[] | null>(null)
   const [choices, setChoices] = useState<Record<string, "draft" | "published">>({})
-  const refresh = () => { void queryClient.invalidateQueries({ queryKey: ["policy-review"] }); void queryClient.invalidateQueries({ queryKey: ["policy-versions-list"] }) }
+  const refresh = () => {
+    for (const key of ["policy-review", "policy-versions-list", "policy-impact"]) void queryClient.invalidateQueries({ queryKey: [key] })
+  }
   const failed = (title: string) => (error: Error) => pushToast({ tone: "error", title, message: error.message })
 
+  // The preview is evidence, never computed from cache: it loads on its own, after the diff, and
+  // its digest goes with the approval so the record says whether the approver saw the same numbers.
+  const impact = useQuery({
+    queryKey: ["policy-impact", policyId, rangeKey(range)],
+    queryFn: () => call<Impact>(`/policy-versions/${encodeURIComponent(policyId)}/impact${range.kind === "preset" && range.preset === "30d" ? "" : `?${rangeQuery(range)}`}`),
+    staleTime: 0,
+  })
   const approve = useMutation({
-    mutationFn: () => call<VersionLabel>(`/policy-versions/${encodeURIComponent(policyId)}/approve?acknowledge_conflicts=${acknowledged}`, { method: "POST" }),
+    mutationFn: () => {
+      const query = new URLSearchParams({ acknowledge_conflicts: String(acknowledged) })
+      if (impact.data) {
+        query.set("impact_digest", impact.data.digest)
+        // The server recomputes the preview over the same window, so a widened range still matches.
+        if (!impact.data.window.default) {
+          query.set("impact_since", impact.data.window.since)
+          if (impact.data.window.until) query.set("impact_until", impact.data.window.until)
+        }
+      }
+      else if (withoutPreview) query.set("without_preview", "true")
+      return call<VersionLabel>(`/policy-versions/${encodeURIComponent(policyId)}/approve?${query.toString()}`, { method: "POST" })
+    },
     onSuccess: (result) => { refresh(); pushToast({ tone: "success", title: "Published", message: `Version ${result.version_number} is now enforced.` }) },
     onError: failed("Not approved"),
   })
@@ -198,12 +223,18 @@ export default function PolicyChangePage() {
         {data.checks.can_approve && data.checks.conflicts.length > 0 && (
           <label className="policy-change__ack"><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} /> I have read the conflict findings above and still want to publish. (Recorded with the approval.)</label>
         )}
+        {data.checks.can_approve && impact.isError && (
+          <label className="policy-change__ack"><input type="checkbox" checked={withoutPreview} onChange={(event) => setWithoutPreview(event.target.checked)} /> The impact preview could not be loaded. I want to approve without it. (Recorded with the approval.)</label>
+        )}
         {(data.checks.can_approve || data.checks.can_reject) && (
           <div className="policy-change__actions">
-            <button type="button" className="gg-button gg-button--primary" disabled={!data.checks.can_approve || approve.isPending || (data.checks.conflicts.length > 0 && !acknowledged)} onClick={() => approve.mutate()}>Approve and publish</button>
+            <button type="button" className="gg-button gg-button--primary"
+              disabled={!data.checks.can_approve || approve.isPending || (data.checks.conflicts.length > 0 && !acknowledged) || impact.isLoading || (impact.isError && !withoutPreview)}
+              onClick={() => approve.mutate()}>Approve and publish</button>
             {data.checks.can_reject && <button type="button" className="gg-button gg-button--danger" onClick={() => setRejecting(true)}>Reject</button>}
           </div>
         )}
+        {data.checks.can_approve && impact.isLoading && <p className="policy-change__why"><CircleHelp size={14} aria-hidden="true" /><span>Approval opens once the impact preview below has loaded.</span></p>}
         {!data.checks.can_approve && data.checks.approve_unavailable_reason && version.status === "PENDING_APPROVAL" && (
           <p className="policy-change__why"><CircleHelp size={14} aria-hidden="true" /><span><strong>Why can't I approve?</strong> {data.checks.approve_unavailable_reason}</span></p>
         )}
@@ -235,6 +266,9 @@ export default function PolicyChangePage() {
           : comparison.isError ? <ErrorState message={comparison.error.message} onRetry={() => void comparison.refetch()} />
           : comparison.data && <DiffView diff={comparison.data} beforeLabel={`Version ${comparison.data.from.version_number}`} afterLabel={`This version (v${version.version_number})`} />}
       </section>
+
+      <ImpactPreview impact={impact.data} loading={impact.isLoading} error={impact.error} onRetry={() => void impact.refetch()}
+        range={range} onRangeChange={setRange} versionNumber={version.version_number} formatDate={formatDate} />
     </main>
   )
 }

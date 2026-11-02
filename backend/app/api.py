@@ -14,6 +14,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import logging
 import os
 import re
 from . import db_compat as sqlite3
@@ -72,7 +73,7 @@ from .enterprise_sso import (
     initialize_enterprise_sso,
     list_enabled_providers_for_login,
 )
-from . import control_graph, decision_explanation, incident_sla, incident_workspace, organizations, policy_change, policy_control
+from . import control_graph, decision_explanation, incident_sla, incident_workspace, organizations, policy_change, policy_control, policy_impact
 from .time_range import parse_time_range
 from . import entitlements
 from . import billing
@@ -2281,15 +2282,31 @@ def submit_policy_version(policy_id: str, x_admin_pin: str | None = Header(defau
 
 @app.post("/policy-versions/{policy_id}/approve")
 def approve_policy_version(policy_id: str, acknowledge_conflicts: bool = Query(default=False),
+                           impact_digest: str | None = Query(default=None, max_length=64, pattern="^[0-9a-f]{1,64}$"),
+                           without_preview: bool = Query(default=False),
+                           impact_since: str | None = Query(default=None, max_length=64),
+                           impact_until: str | None = Query(default=None, max_length=64),
                            x_admin_pin: str | None = Header(default=None)):
+    """Publish a pending version. What the impact preview says at approval, and whether the approver
+    saw that same preview (impact_digest) or confirmed approving without one, is recorded with it.
+    The preview is recomputed over the window the approver chose (impact_since/until), default 30 days."""
     administrator = require_platform_admin(x_admin_pin)
+    org_id = organizations.resolve_org_id(administrator)
+    window = parse_time_range(impact_since, impact_until, org_id=org_id)
+    try:
+        preview = policy_impact.impact(policy_id, org_id=org_id, window=window)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except Exception:  # the preview is evidence for the record, never a reason to block publication
+        logging.getLogger("greyguard.policy_impact").exception("Impact preview failed at approval of policy %s", policy_id)
+        preview = None
     try:
         # Publishing is enforcement: the agent's org's published policy is read on every
         # decision (main.evaluate_action()), so there is no process-wide copy to update - before
         # P2.2's policy batch, approval overwrote one shared in-memory policy for every org, and a
         # restart silently reverted enforcement to the built-in rules.
-        return approve_policy(policy_id, policy_actor(administrator), org_id=organizations.resolve_org_id(administrator),
-                              acknowledge_conflicts=acknowledge_conflicts)
+        return approve_policy(policy_id, policy_actor(administrator), org_id=org_id, acknowledge_conflicts=acknowledge_conflicts,
+                              impact_note=policy_impact.approval_note(preview, impact_digest, without_preview))
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except policy_control.ApprovalRefused as error:
@@ -2465,6 +2482,19 @@ def verify_policy_bundle(payload: SignedPolicyBundleRequest, x_admin_pin: str | 
         return verify_signed_policy_bundle(payload.model_dump())
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@app.get("/policy-versions/{policy_id}/impact")
+def policy_version_impact(policy_id: str, since: str | None = Query(default=None, max_length=64),
+                          until: str | None = Query(default=None, max_length=64), x_admin_pin: str | None = Header(default=None)):
+    """What publishing this version would change across the org (P7.5 item 7, step 3). Any read role;
+    read-only and never cached. 30 days by default, never past retained history."""
+    org_id = organizations.resolve_org_id(require_admin(x_admin_pin))
+    window = parse_time_range(since, until, org_id=org_id)
+    try:
+        return policy_impact.impact(policy_id, org_id=org_id, window=window)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Policy version not found.") from error
 
 
 # Registered before /policy-versions/{policy_id}, so "compare" is never read as a version id.
