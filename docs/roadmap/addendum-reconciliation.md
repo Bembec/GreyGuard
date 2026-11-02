@@ -592,7 +592,7 @@ The owner follows P7.5 here. The table is updated with every batch; the detailed
 | 4. Control Graph | ✅ Done, including the 15-second cache (DEV-001 closed) | `p7.5-control-graph-design.md`; `eabf0e1`, `6e381db`, `d3104e5` |
 | 5. Investigation workspace | ✅ Done: workspace, containment, incident package and response targets (SLA, no defaults) | `p7.5-investigation-workspace-design.md` |
 | 6. Decision explainability | ✅ Explanation card done (`d6cbc2f`); it is also reused in the workspace | same design |
-| 7. Safe change management | 📝 Design approved 2026-11-02 (all recommendations); independent review, then build | `p7.5-safe-change-design.md` |
+| 7. Safe change management | 🔨 **In progress**: design approved and reviewed; step 1 (diff and compare) done; next step 2, the base check and safe publishing | `p7.5-safe-change-design.md` |
 | 8. Unified action inbox | Not started | |
 | 9. Help and explanation | Not started | |
 | 10. Design quality | Partly done: console design v2 `52c0d93`. **Next after 5 and 6:** visual-regression tests and performance budgets (owner's order) | |
@@ -962,6 +962,43 @@ Nothing was pushed, published or deployed.
 - **Frontend:** 254 unit tests (8 new: durations, the form, the panel, and the workspace's SLA state), type check, lint (no new warnings) and build passed.
 - **Playwright:** 78 passed, 0 flaky. The new test fills the suggestions, saves, sees the incident measured, checks the phone layout, and always removes its targets afterwards.
 - **Screenshots** were reviewed at 1440 px and 390 px, including a real breach. They showed the unit dropdowns were cut off ("minute:", "m"), and these were widened.
+
+Nothing was pushed, published or deployed.
+
+
+**P7.5 item 7, step 1: the before/after diff and compare, 2026-11-02.**
+- **Design:** `p7.5-safe-change-design.md` was approved by the owner on 2026-11-02, with all five recommendations, then independently reviewed. The reviewer found 5 blockers, all now part of the design. The owner then decided that drafting stays with Platform Admins for now (analysts later, FU-SC-01), and that invalid rollouts are fixed in step 2.
+- **Diff** (`backend/app/policy_change.py`):
+  - one entry per tool whose decision or weight changes, plus each changed threshold;
+  - unchanged rules are counted, not listed;
+  - the most restrictive changes come first, and a removed tool counts as blocked, because enforcement blocks tools that are not in the policy;
+  - one fixed plain sentence per kind of change;
+  - content only: ids and version numbers never count as a change.
+- **Routes** (any read role, one org; another org's version is the same 404 as a missing one):
+  - `GET /policy-versions/{id}/review`: the version against the published one, with a warning when the version was based on an older one;
+  - `GET /policy-versions/compare?from=&to=`: any two versions, registered before `/{id}`.
+- **Page:** `/policies/changes/:policyId`, reached by "Review changes" on every version in Policies. It has the summary, the rule table (cards on phones), thresholds, the unchanged count, the stale warning, and "Compare with" any other version. Authors are shown by email, not by internal id.
+
+**Verification run:**
+- **Backend:** 960 passed in one full run, plus 1 test added after it, which passes.
+- **New tests:** `test_policy_change.py`, 14 tests covering:
+  - every kind of change and its sentence;
+  - the ordering;
+  - removed tools;
+  - thresholds and the summary;
+  - identical content;
+  - review against the published version;
+  - the stale warning, using the overwrite scenario;
+  - compare, and that the route is not taken for a version id;
+  - tenant and missing 404s;
+  - an auditor reads with the database unchanged;
+  - missing query parameters;
+  - authors shown by email.
+- **Mutation checks:** 8 of 8 caught.
+- **PostgreSQL:** 14 of 14, each test alone on a fresh database.
+- **Frontend:** 259 unit tests (5 new), type check, lint (no new warnings) and build passed.
+- **Playwright:** 79 passed, 0 flaky. The new test opens a real draft from Policies and checks the diff and the phone layout.
+- **Screenshots** at 1440 and 390 px showed authors as internal ids and a stray marker on phones; both were fixed.
 
 Nothing was pushed, published or deployed.
 
