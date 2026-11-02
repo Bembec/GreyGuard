@@ -1,5 +1,6 @@
 """GreyGuard policy versioning and change-control storage."""
 
+import hashlib
 import json
 from . import db_compat as sqlite3
 from datetime import datetime, timezone
@@ -33,6 +34,77 @@ class ApprovalRefused(ValueError):
 def policy_content(version):
     """What a version enforces: never its id, number, status or authors."""
     return {field: version[field] for field in CONTENT_FIELDS}
+
+
+# --- Evidence integrity (P7.5 item 7, step 4) -------------------------------------------------------
+# A version's content is fingerprinted when it is submitted and again when it is approved, with the
+# function decision records already use (decision_provenance.policy_fingerprint), so "decided by
+# version 6" can be checked against exactly this content. Rows that predate this are labelled
+# "upgrade" (or "seeded" for an org's first, imported version), never passed off as approval-time.
+# policy_change_events form a hash chain per org: deleting or rewriting an event breaks it.
+# Triggers (SQLite here, PostgreSQL migration 20261102_41) refuse UPDATE of an event and of a
+# submitted version's content; DELETE stays possible for organization deletion.
+
+GENESIS_HASH = "0" * 64
+FINGERPRINT_COLUMNS = {
+    "content_fingerprint": "TEXT", "content_fingerprint_basis": "TEXT",
+    "approved_fingerprint": "TEXT", "approved_fingerprint_basis": "TEXT",
+    "fingerprinted_at_upgrade": "TEXT",
+}
+CHAIN_COLUMNS = {"previous_hash": "TEXT", "event_hash": "TEXT", "chained_at_upgrade": "TEXT"}
+
+
+def _canonical(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True, default=str)
+
+
+def content_fingerprint(version):
+    """decision_provenance.policy_fingerprint, inlined so this module stays import-light (a test
+    pins the two together)."""
+    return hashlib.sha256(_canonical({
+        "policy_id": version.get("policy_id"), "version_number": version.get("version_number"),
+        "permissions": version.get("permissions", {}), "risk_weights": version.get("risk_weights", {}),
+        "max_blocked_attempts": version.get("max_blocked_attempts"), "max_risk_score": version.get("max_risk_score"),
+    }).encode()).hexdigest()
+
+
+def event_hash(previous_hash, org_id, policy_id, timestamp, actor, event_type, note):
+    """One link of an org's policy change chain."""
+    body = _canonical({"org_id": org_id, "policy_id": policy_id, "timestamp": timestamp, "actor": actor,
+                       "event_type": event_type, "note": note})
+    return hashlib.sha256(f"{previous_hash}:{body}".encode()).hexdigest()
+
+
+def _lock_chain(connection, org_id):
+    """Serialize writers of one org's chain, so two events never link to the same predecessor."""
+    if sqlite3.backend_name() == "postgresql":
+        connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (f"greyguard.policy_change_chain:{org_id}",))
+    elif not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")  # SQLite: take the write lock before reading the chain head
+
+
+def verify_policy_chain(*, org_id):
+    """Recompute an org's policy change chain. A rewritten or deleted event breaks it; removing the
+    most recent events is detectable only against a head hash recorded earlier (exports carry it)."""
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT event_id, policy_id, timestamp, actor, event_type, note, previous_hash, event_hash, chained_at_upgrade "
+            "FROM policy_change_events WHERE org_id = ? ORDER BY event_id", (org_id,)).fetchall()
+    expected, checked, unchained, upgraded = GENESIS_HASH, 0, 0, None
+    for row in rows:
+        if row["event_hash"] is None:
+            unchained += 1
+            continue
+        recomputed = event_hash(row["previous_hash"], org_id, row["policy_id"], row["timestamp"], row["actor"], row["event_type"], row["note"])
+        if row["previous_hash"] != expected or row["event_hash"] != recomputed:
+            return {"intact": False, "events_checked": checked, "first_break_event_id": row["event_id"],
+                    "reason": "linked to a different previous event (one was deleted or reordered)" if row["previous_hash"] != expected
+                    else "its content no longer matches its hash (it was rewritten)",
+                    "unchained": unchained, "chained_at_upgrade": upgraded, "head": expected}
+        upgraded = row["chained_at_upgrade"] or upgraded
+        expected, checked = row["event_hash"], checked + 1
+    return {"intact": True, "events_checked": checked, "first_break_event_id": None, "reason": None,
+            "unchained": unchained, "chained_at_upgrade": upgraded, "head": expected}
 
 
 def utc_now():
@@ -73,6 +145,7 @@ def serialize_policy(row):
         "approved_at": row["approved_at"],
         "published_at": row["published_at"],
         "supersedes_policy_id": row["supersedes_policy_id"],
+        **{name: (row[name] if name in row.keys() else None) for name in FINGERPRINT_COLUMNS},
     }
 
 
@@ -232,28 +305,19 @@ def add_policy_event(
     *,
     org_id,
 ):
-    """Append an immutable policy change event."""
+    """Append an immutable policy change event, linked to the org's previous one (hash chain)."""
 
+    _lock_chain(connection, org_id)
+    head = connection.execute(
+        "SELECT event_hash FROM policy_change_events WHERE org_id = ? AND event_hash IS NOT NULL ORDER BY event_id DESC LIMIT 1",
+        (org_id,)).fetchone()
+    previous = head[0] if head else GENESIS_HASH
+    timestamp = utc_now()
     connection.execute(
-        """
-        INSERT INTO policy_change_events (
-            policy_id,
-            timestamp,
-            actor,
-            event_type,
-            note,
-            org_id
-        )
-        VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        (
-            policy_id,
-            utc_now(),
-            actor,
-            event_type,
-            note,
-            org_id,
-        ),
+        "INSERT INTO policy_change_events (policy_id, timestamp, actor, event_type, note, org_id, previous_hash, event_hash) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (policy_id, timestamp, actor, event_type, note, org_id, previous,
+         event_hash(previous, org_id, policy_id, timestamp, actor, event_type, note)),
     )
 
 
@@ -454,8 +518,11 @@ def submit_policy(policy_id, actor, *, org_id):
         raise ValueError("This draft is identical to the published version; there is nothing to submit.")
     tests = run_policy_tests(policy_id, org_id=org_id)
     with connect() as connection:
-        changed = connection.execute("UPDATE policy_versions SET status = 'PENDING_APPROVAL', submitted_at = ? WHERE policy_id = ? AND org_id = ? AND status = 'DRAFT'",
-                                     (utc_now(), policy_id, org_id)).rowcount
+        # The content approved later must be exactly this content: fingerprinted at submit.
+        changed = connection.execute(
+            "UPDATE policy_versions SET status = 'PENDING_APPROVAL', submitted_at = ?, content_fingerprint = ?, content_fingerprint_basis = 'submit' "
+            "WHERE policy_id = ? AND org_id = ? AND status = 'DRAFT'",
+            (utc_now(), content_fingerprint(version), policy_id, org_id)).rowcount
         if changed != 1:
             raise ValueError("Only draft policies can be submitted.")
         add_policy_event(connection, policy_id, actor, "SUBMITTED_FOR_APPROVAL", "Policy locked pending Platform Admin review.", org_id=org_id)
@@ -543,14 +610,20 @@ def approve_policy(policy_id, actor, *, org_id, acknowledge_conflicts=False, imp
             raise ApprovalRefused("tests_failing", f"{failed} of {tests['total']} saved tests fail. Fix the draft or the tests before approving.")
         if conflicts and not acknowledge_conflicts:
             raise ApprovalRefused("conflicts_unacknowledged", f"{len(conflicts)} conflict finding(s) must be acknowledged before approval.")
+        current = serialize_policy(connection.execute("SELECT * FROM policy_versions WHERE policy_id = ? AND org_id = ?", (policy_id, org_id)).fetchone())
+        fingerprint = content_fingerprint(current)
+        if current["content_fingerprint"] is not None and fingerprint != current["content_fingerprint"]:
+            raise ApprovalRefused("fingerprint_mismatch", "This version's content changed after it was submitted. It cannot be approved; "
+                                  "check the database's integrity and submit a new draft.")
         archived = connection.execute("UPDATE policy_versions SET status = 'ARCHIVED' WHERE policy_id = ? AND org_id = ? AND status = 'PUBLISHED'",
                                       (published["policy_id"], org_id)).rowcount
         if archived != 1:
             raise ApprovalRefused("stale", "The published policy changed while this was being approved. Reload the review.")
         published_now = connection.execute(
-            "UPDATE policy_versions SET status = 'PUBLISHED', approved_by = ?, approved_at = ?, published_at = ? "
+            "UPDATE policy_versions SET status = 'PUBLISHED', approved_by = ?, approved_at = ?, published_at = ?, "
+            "approved_fingerprint = ?, approved_fingerprint_basis = 'approval' "
             "WHERE policy_id = ? AND org_id = ? AND status = 'PENDING_APPROVAL'",
-            (actor, timestamp, timestamp, policy_id, org_id)).rowcount
+            (actor, timestamp, timestamp, fingerprint, policy_id, org_id)).rowcount
         if published_now != 1:
             raise ApprovalRefused("changed", "This version changed while it was being approved. Reload the review.")
         if conflicts:
@@ -559,7 +632,8 @@ def approve_policy(policy_id, actor, *, org_id, acknowledge_conflicts=False, imp
         if impact_note:
             # What the impact preview said at approval, and whether the approver saw it (step 3).
             add_policy_event(connection, policy_id, actor, "IMPACT_AT_APPROVAL", impact_note, org_id=org_id)
-        add_policy_event(connection, policy_id, actor, "APPROVED_AND_PUBLISHED", "Approved policy became the active enforcement version.", org_id=org_id)
+        add_policy_event(connection, policy_id, actor, "APPROVED_AND_PUBLISHED",
+                         f"Approved policy became the active enforcement version. Content fingerprint {fingerprint}.", org_id=org_id)
         end_rollouts(connection, [published["policy_id"]], actor, "the version it staged was archived", org_id=org_id)
     return get_policy_version(policy_id, org_id=org_id)
 
@@ -872,8 +946,84 @@ def initialize_policy_control(
             org_id TEXT NOT NULL DEFAULT 'org_default')"""
         )
 
+    if sqlite3.backend_name() == "sqlite":  # PostgreSQL: migration 20261102_41
+        install_integrity_guards()
     seed_org_policy("org_default")
     get_emergency_controls(org_id="org_default")
+
+
+# The rules the triggers hold a version to. Identity never changes; content is frozen once the version
+# leaves DRAFT; status moves only forward; fingerprints and approval columns are written once.
+_IDENTITY = ("policy_id", "version_number", "org_id", "created_by", "created_at", "supersedes_policy_id")
+_CONTENT = ("permissions_json", "risk_weights_json", "max_blocked_attempts", "max_risk_score", "change_summary")
+_SET_ONCE = ("submitted_at", "approved_by", "approved_at", "published_at", *FINGERPRINT_COLUMNS)
+STATUS_MOVES = {"DRAFT": ("PENDING_APPROVAL", "SUPERSEDED"), "PENDING_APPROVAL": ("PUBLISHED", "REJECTED", "SUPERSEDED"),
+                "PUBLISHED": ("ARCHIVED",)}
+
+
+def _sqlite_version_trigger() -> str:
+    differs = lambda columns: " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in columns)  # noqa: E731
+    moves = " OR ".join(f"(OLD.status = '{old}' AND NEW.status IN ({', '.join(repr(n) for n in new)}))" for old, new in STATUS_MOVES.items())
+    once = " OR ".join(f"(OLD.{c} IS NOT NULL AND NEW.{c} IS NOT OLD.{c})" for c in _SET_ONCE)
+    return f"""CREATE TRIGGER IF NOT EXISTS policy_versions_guard
+        BEFORE UPDATE ON policy_versions /* every org_id: integrity guard */
+        BEGIN
+            SELECT RAISE(ABORT, 'policy version identity is immutable') WHERE {differs(_IDENTITY)};
+            SELECT RAISE(ABORT, 'policy version content is immutable once submitted') WHERE OLD.status <> 'DRAFT' AND ({differs(_CONTENT)});
+            SELECT RAISE(ABORT, 'policy version status may not move this way') WHERE NEW.status IS NOT OLD.status AND NOT ({moves});
+            SELECT RAISE(ABORT, 'policy version fingerprints and approval are written once') WHERE {once};
+        END"""
+
+
+def install_integrity_guards():
+    """SQLite: add the evidence columns, label what predates them, then install the triggers.
+
+    The backfill runs only before the triggers exist (a fresh upgrade): afterwards every event is
+    chained and every submitted version fingerprinted when written, and the triggers would refuse
+    the backfill's UPDATEs anyway."""
+    sqlite3.ensure_columns(database_path, "policy_versions", FINGERPRINT_COLUMNS)
+    sqlite3.ensure_columns(database_path, "policy_change_events", CHAIN_COLUMNS)
+    with connect() as connection:
+        # Reading the chain head per org (PostgreSQL: migration 20261102_41).
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_policy_change_events_org ON policy_change_events (org_id, event_id)")
+        installed = connection.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'policy_change_events_append_only'").fetchone()
+        if not installed:
+            backfill_integrity(connection, utc_now())
+        create_sqlite_triggers(connection)
+
+
+def create_sqlite_triggers(connection):
+    connection.execute(_sqlite_version_trigger())
+    connection.execute("""CREATE TRIGGER IF NOT EXISTS policy_change_events_append_only
+        BEFORE UPDATE ON policy_change_events /* append-only for every org_id */
+        BEGIN
+            SELECT RAISE(ABORT, 'policy change events are append-only');
+        END""")
+
+
+def backfill_integrity(connection, now):
+    """Fingerprint and chain what predates step 4, labelled as done at upgrade (never as at approval).
+    The PostgreSQL migration does the same in SQL-adjacent Python; a test pins them together."""
+    for row in connection.execute("SELECT * FROM policy_versions WHERE status <> 'DRAFT' AND content_fingerprint IS NULL "
+                                  "/* every org_id: one-time upgrade */ ORDER BY org_id, version_number").fetchall():
+        version = serialize_policy(row)
+        seeded = row["created_by"] == "SYSTEM_MIGRATION" and row["version_number"] == 1
+        basis = "seeded" if seeded else "upgrade"
+        fingerprint = content_fingerprint(version)
+        approved = row["status"] in ("PUBLISHED", "ARCHIVED")
+        connection.execute(
+            "UPDATE policy_versions SET content_fingerprint = ?, content_fingerprint_basis = ?, approved_fingerprint = ?, "
+            "approved_fingerprint_basis = ?, fingerprinted_at_upgrade = ? WHERE policy_id = ? AND org_id = ?",
+            (fingerprint, basis, fingerprint if approved else None, basis if approved else None, None if seeded else now,
+             row["policy_id"], row["org_id"]))
+    heads: dict = {}
+    for row in connection.execute("SELECT event_id, org_id, policy_id, timestamp, actor, event_type, note FROM policy_change_events "
+                                  "WHERE event_hash IS NULL /* every org_id: one-time upgrade */ ORDER BY event_id").fetchall():
+        previous = heads.get(row["org_id"], GENESIS_HASH)
+        link = event_hash(previous, row["org_id"], row["policy_id"], row["timestamp"], row["actor"], row["event_type"], row["note"])
+        connection.execute("UPDATE policy_change_events SET previous_hash = ?, event_hash = ?, chained_at_upgrade = ? WHERE event_id = ? AND org_id = ?",
+                           (previous, link, now, row["event_id"], row["org_id"]))
+        heads[row["org_id"]] = link
 
 
 def seed_org_policy(org_id):
@@ -899,6 +1049,7 @@ def seed_org_policy(org_id):
 
         policy_id = str(uuid4())
         timestamp = utc_now()
+        seeded_fingerprint = content_fingerprint({"policy_id": policy_id, "version_number": 1, **_DEFAULT_POLICY})
 
         try:
             connection.execute(
@@ -917,9 +1068,13 @@ def seed_org_policy(org_id):
                     approved_by,
                     approved_at,
                     published_at,
-                    org_id
+                    org_id,
+                    content_fingerprint,
+                    content_fingerprint_basis,
+                    approved_fingerprint,
+                    approved_fingerprint_basis
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'seeded', ?, 'seeded')
                 """,
                 (
                     policy_id,
@@ -939,6 +1094,8 @@ def seed_org_policy(org_id):
                     timestamp,
                     timestamp,
                     org_id,
+                    seeded_fingerprint,
+                    seeded_fingerprint,
                 ),
             )
         except sqlite3.IntegrityError:

@@ -21,6 +21,25 @@ export type VersionLabel = {
   approved_by: string | null
   published_at: string | null
   supersedes_policy_id: string | null
+  content_fingerprint?: string | null
+  content_fingerprint_basis?: FingerprintBasis | null
+  approved_fingerprint?: string | null
+  approved_fingerprint_basis?: FingerprintBasis | null
+  fingerprinted_at_upgrade?: string | null
+}
+export type FingerprintBasis = "submit" | "approval" | "upgrade" | "seeded"
+
+/** Which fingerprint to show for a version, and how honestly to label when it was taken. */
+export function describeFingerprint(version: VersionLabel, formatDate: (value: string) => string): { value: string; label: string } | null {
+  const approved = version.approved_fingerprint
+  const value = approved ?? version.content_fingerprint
+  if (!value) return null
+  const basis = approved ? version.approved_fingerprint_basis : version.content_fingerprint_basis
+  const label = basis === "approval" ? "taken at approval"
+    : basis === "submit" ? "taken at submit"
+    : basis === "seeded" ? "of the imported first version"
+    : `taken at upgrade${version.fingerprinted_at_upgrade ? ` on ${formatDate(version.fingerprinted_at_upgrade)}` : ""}, not at approval`
+  return { value, label }
 }
 export type Diff = { rules: RuleChange[]; thresholds: ThresholdChange[]; unchanged_rules: number; identical: boolean; summary: string }
 export type Conflict = { action: string; severity: string; code: string; detail: string }

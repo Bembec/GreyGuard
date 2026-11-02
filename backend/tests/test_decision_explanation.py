@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from backend.app import api, database, db_compat, decision_provenance, main, organizations, policy_control
 from backend.tests.test_agent_tenancy import register, submit, tenants  # noqa: F401  (fixture)
 from backend.tests.test_control_graph import make_auditor, publish, world  # noqa: F401  (fixture)
+from backend.tests.integrity_bypass import triggers_lifted
 
 
 def explain(token, request_id):
@@ -72,7 +73,7 @@ def test_a_changed_policy_record_is_stated_as_a_limitation(world):
     register(world["ours"], "ours_agent")
     v1 = policy_control.get_published_policy(org_id=organizations.DEFAULT_ORG_ID)
     request = submit("ours_agent", "read_file")
-    with db_compat.connect(database.database_path) as connection:
+    with triggers_lifted() as connection:  # someone with direct database access, past the triggers
         connection.execute("UPDATE policy_versions SET permissions_json = ? WHERE policy_id = ? AND org_id = ?",
                            (json.dumps({**v1["permissions"], "read_file": "BLOCK"}), v1["policy_id"], organizations.DEFAULT_ORG_ID))
     result = explain(world["ours"], request["request_id"])

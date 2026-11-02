@@ -109,7 +109,8 @@ def _person(actor: str | None) -> str | None:
 
 def _label(version: dict[str, Any]) -> dict[str, Any]:
     label = {key: version[key] for key in ("policy_id", "version_number", "status", "change_summary", "created_by",
-                                            "created_at", "approved_by", "published_at", "supersedes_policy_id")}
+                                            "created_at", "approved_by", "published_at", "supersedes_policy_id",
+                                            *policy_control.FINGERPRINT_COLUMNS)}
     label["created_by"], label["approved_by"] = _person(label["created_by"]), _person(label["approved_by"])
     return label
 
@@ -263,3 +264,55 @@ def rebase(policy_id: str, actor: str, resolutions: dict[str, str] | None = None
                                         f"Replaced by version {rebased['version_number']}, rebased onto version {published['version_number']}.", org_id=org_id)
         policy_control.end_rollouts(connection, [policy_id], actor, "the version it staged was superseded by a rebase", org_id=org_id)
     return get_policy_version(rebased["policy_id"], org_id=org_id)
+
+
+# --- Change record export (step 4) ------------------------------------------------------------------
+
+def change_record(policy_id: str, *, org_id: str, viewer: dict[str, Any], viewer_actor: str) -> dict[str, Any]:
+    """One version's change record, like the incident package: what changed, what the approver saw,
+    the checks, every event with its chain hashes, and the fingerprints, with a SHA-256 manifest.
+    Any read role may export; every export is recorded (as a chained EXPORTED event)."""
+    import hashlib
+    from datetime import datetime, timezone
+
+    version = get_policy_version(policy_id, org_id=org_id)
+    base = get_policy_version(version["supersedes_policy_id"], org_id=org_id) if version["supersedes_policy_id"] else None
+    with connect() as connection:
+        events = [dict(row) for row in connection.execute(
+            "SELECT event_id, timestamp, actor, event_type, note, previous_hash, event_hash, chained_at_upgrade "
+            "FROM policy_change_events WHERE policy_id = ? AND org_id = ? ORDER BY event_id", (policy_id, org_id)).fetchall()]
+    for event in events:
+        # The chain hashes the stored actor, so it is kept as stored; the display name is added beside it.
+        event["actor_display"] = _person(event["actor"])
+        event["org_id"], event["policy_id"] = org_id, policy_id
+    published = get_published_policy(org_id=org_id)
+    stale = version["status"] in ("DRAFT", "PENDING_APPROVAL") and published is not None and version["supersedes_policy_id"] != published["policy_id"]
+    parts = {
+        "version": {**_label(version), **{field: version[field] for field in policy_control.CONTENT_FIELDS}},
+        "change": ({"against": "its base", "base": _label(base), **diff(base, version)} if base
+                   else {"against": None, "note": "The first version of this organization's policy: there is nothing before it to compare with."}),
+        "approval": {
+            "impact_at_approval": [event["note"] for event in events if event["event_type"] == "IMPACT_AT_APPROVAL"],
+            "conflicts_acknowledged": [event["note"] for event in events if event["event_type"] == "CONFLICTS_ACKNOWLEDGED"],
+            "fingerprints": {name: version[name] for name in policy_control.FINGERPRINT_COLUMNS},
+        },
+        "checks_now": checks(version, published, stale, published is not None and diff(published, version)["identical"],
+                             org_id=org_id, viewer=None, viewer_actor=None),
+        "events": events,
+        "chain": policy_control.verify_policy_chain(org_id=org_id),
+    }
+    parts["checks_now"] = {key: value for key, value in parts["checks_now"].items() if not key.startswith("can_") and key != "approve_unavailable_reason"}
+    manifest = {name: hashlib.sha256(policy_control._canonical(part).encode()).hexdigest() for name, part in parts.items()}
+    record = {
+        "format": "greyguard.policy-change-record/1",
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "exported_by": viewer.get("email") or viewer.get("admin_id"),
+        "parts": parts,
+        "manifest": {"algorithm": "sha256", "parts": manifest,
+                     "record": hashlib.sha256(policy_control._canonical(manifest).encode()).hexdigest()},
+        "note": ("Verify a part by hashing its canonical JSON (sorted keys, no spaces). The chain head lets a later check "
+                 "detect events removed after this export; fingerprints use the same function as decision records."),
+    }
+    with connect() as connection:
+        policy_control.add_policy_event(connection, policy_id, viewer_actor, "EXPORTED", f"Change record {record['manifest']['record']}", org_id=org_id)
+    return record

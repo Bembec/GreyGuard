@@ -9,6 +9,7 @@ import pytest
 from backend.app import admin_auth, api, database, db_compat, organizations, policy_change, policy_control, policy_integrations
 from backend.tests.test_agent_tenancy import PASSWORD, tenants  # noqa: F401  (fixture)
 from backend.tests.test_control_graph import database_fingerprint, make_auditor, warmed_client, world  # noqa: F401  (fixture)
+from backend.tests.integrity_bypass import triggers_lifted
 
 OURS = organizations.DEFAULT_ORG_ID
 
@@ -174,7 +175,7 @@ def test_the_database_refuses_a_second_published_version(world):
                     reason="PostgreSQL repairs duplicates in migration 20261102_39 (rehearsed with seeded duplicates), not at startup")
 def test_duplicate_published_versions_are_repaired_keeping_the_newest(world):
     version = draft(weights={tools()[0]: 9})
-    with db_compat.connect(database.database_path) as connection:
+    with triggers_lifted() as connection:  # forcing an impossible state, as an older install could have left it
         connection.execute("DROP INDEX idx_policy_versions_one_published")
         connection.execute("UPDATE policy_versions SET status = 'PUBLISHED' WHERE policy_id = ? AND org_id = ?", (version["policy_id"], OURS))
     older = [v for v in policy_control.list_policy_versions(org_id=OURS) if v["status"] == "PUBLISHED" and v["policy_id"] != version["policy_id"]][0]

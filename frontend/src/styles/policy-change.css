@@ -82,3 +82,6 @@
   .policy-impact__table td:nth-of-type(3)::before { content: "Requests: "; color: var(--gg-text-muted); }
   .policy-impact__table td:nth-of-type(4)::before { content: "Agents: "; color: var(--gg-text-muted); }
 }
+.policy-change__fingerprint { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.policy-change__fingerprint code { white-space: nowrap; }
+.policy-change__fingerprint svg { color: #67e8f9; }

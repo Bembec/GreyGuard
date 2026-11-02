@@ -19,6 +19,7 @@ from backend.app import (
     organizations, policy_control,
 )
 from backend.tests.test_agent_tenancy import PASSWORD, register, submit, tenants  # noqa: F401  (fixture)
+from backend.tests.integrity_bypass import triggers_lifted
 
 
 @pytest.fixture()
@@ -160,7 +161,7 @@ def test_a_changed_policy_record_no_longer_matches_the_decision_fingerprint(worl
     v1 = policy_control.get_published_policy(org_id=organizations.DEFAULT_ORG_ID)
     request = submit("ours_agent", "read_file")
     # Someone with database access rewrites the stored policy after the fact.
-    with db_compat.connect(database.database_path) as connection:
+    with triggers_lifted() as connection:  # past the step 4 triggers, as direct database access could be
         connection.execute("UPDATE policy_versions SET permissions_json = ? WHERE policy_id = ? AND org_id = ?",
                            (json.dumps({**v1["permissions"], "read_file": "BLOCK"}), v1["policy_id"], organizations.DEFAULT_ORG_ID))
     edge = edge_for(graph(world["ours"]), request["request_id"])

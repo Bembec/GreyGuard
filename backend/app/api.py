@@ -420,7 +420,7 @@ OFFBOARDING_ALLOWED = re.compile(
     r"^/(auth/|organizations/|compliance-reports|alerts/|billing/contact$|policy-emergency-controls$"
     r"|agents/[^/]+/credential/revoke$|agents/[^/]+/reset$|gateways/[^/]+/revoke$|secrets/(emergency-revoke|[^/]+/revoke)$|service-accounts/[^/]+/revoke$"
     r"|execution-isolation/emergency-terminate$|capability-removals/actions/emergency-shutdown$"
-    r"|incidents/[^/]+/(actions|package)$"
+    r"|incidents/[^/]+/(actions|package)$|policy-versions/[^/]+/change-record$"
     r"|enterprise-identity/workloads/[^/]+/revoke$)")
 
 
@@ -2493,6 +2493,24 @@ def policy_version_impact(policy_id: str, since: str | None = Query(default=None
     window = parse_time_range(since, until, org_id=org_id)
     try:
         return policy_impact.impact(policy_id, org_id=org_id, window=window)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Policy version not found.") from error
+
+
+@app.get("/policy-versions/integrity")
+def policy_change_integrity(x_admin_pin: str | None = Header(default=None)):
+    """Recompute the org's policy change chain (P7.5 item 7, step 4). Any read role."""
+    org_id = organizations.resolve_org_id(require_admin(x_admin_pin))
+    return policy_control.verify_policy_chain(org_id=org_id)
+
+
+@app.post("/policy-versions/{policy_id}/change-record")
+def policy_change_record(policy_id: str, x_admin_pin: str | None = Header(default=None)):
+    """Export one version's change record. Any read role, also while offboarding; every export is recorded."""
+    administrator = require_admin(x_admin_pin)
+    try:
+        return policy_change.change_record(policy_id, org_id=organizations.resolve_org_id(administrator), viewer=administrator,
+                                           viewer_actor=policy_actor(administrator))
     except KeyError as error:
         raise HTTPException(status_code=404, detail="Policy version not found.") from error
 

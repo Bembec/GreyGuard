@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { ToastProvider } from "../context/ToastContext"
-import { describeExcluded, describeGateway, describeItem, describeRollout, describeSide, describeTransitions, describeValue, requestsLink, type Checks, type Impact, type Review, type VersionLabel } from "../lib/policyChange"
+import { describeExcluded, describeFingerprint, describeGateway, describeItem, describeRollout, describeSide, describeTransitions, describeValue, requestsLink, type Checks, type Impact, type Review, type VersionLabel } from "../lib/policyChange"
 import PolicyChangePage from "../pages/PolicyChangePage"
 
 const label = (n: number, status: string, id = `p${n}`): VersionLabel => ({ policy_id: id, version_number: n, status, change_summary: `v${n}`,
@@ -223,5 +223,27 @@ describe("the impact preview", () => {
     const node = { node_id: "n", name: "edge", last_seen_at: null, silent: true, old_version_valid_until_at_most: null }
     expect(describeGateway(node, 5, String)).toMatch(/denies every request until it refreshes/)
     expect(describeGateway({ ...node, silent: false, old_version_valid_until_at_most: "T" }, 5, String)).toBe("Receives version 5 at its next refresh; if it cannot refresh, its current bundle expires by T at the latest.")
+  })
+})
+
+describe("evidence on the review", () => {
+  const at = (value: string) => value.slice(0, 10)
+  it("labels a fingerprint by when it was taken, never passing an upgrade off as approval", () => {
+    const v = label(4, "PUBLISHED")
+    expect(describeFingerprint(v, at)).toBeNull()
+    expect(describeFingerprint({ ...v, content_fingerprint: "c".repeat(64), content_fingerprint_basis: "submit" }, at)).toEqual({ value: "c".repeat(64), label: "taken at submit" })
+    expect(describeFingerprint({ ...v, content_fingerprint: "c".repeat(64), approved_fingerprint: "a".repeat(64), approved_fingerprint_basis: "approval" }, at)!.label).toBe("taken at approval")
+    expect(describeFingerprint({ ...v, approved_fingerprint: "a".repeat(64), approved_fingerprint_basis: "upgrade", fingerprinted_at_upgrade: "2026-11-02T20:00:00+00:00" }, at)!.label)
+      .toBe("taken at upgrade on 2026-11-02, not at approval")
+  })
+
+  it("exports the change record for any viewer", async () => {
+    serve({ ...REVIEW, checks: { ...CHECKS, can_approve: false, can_reject: false } }, 200, { "/change-record": { status: 200, body: { manifest: { record: "f".repeat(64) } } } })
+    const createObjectURL = vi.fn(() => "blob:x")
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL: vi.fn() })
+    renderPage()
+    fireEvent.click(await screen.findByRole("button", { name: "Export change record" }))
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalled())
+    expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/policy-versions/p3/change-record") && (init as RequestInit).method === "POST")).toBe(true)
   })
 })

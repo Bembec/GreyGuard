@@ -2,7 +2,7 @@ import { expect, test, type Page } from "./fixtures"
 
 import { adminSession, openWithSession } from "./session"
 
-// P7.5 item 7, steps 2 and 3: four-eyes across the change, approval by a second Platform Administrator
+// P7.5 item 7, steps 2 to 4: four-eyes across the change, approval by a second Platform Administrator
 // after the impact preview (recorded with the approval), a stale change refused until rebased, and a
 // rejection that requires a reason.
 // Changes risk weights only, so enforcement for the rest of the suite is untouched.
@@ -75,6 +75,11 @@ test("a change needs a second administrator, a stale change must be rebased, and
   const history = (await call(`/policy-versions/${first}/history`)).body.events as { event_type: string; note: string }[]
   const recorded = history.find((event) => event.event_type === "IMPACT_AT_APPROVAL")
   expect(recorded?.note).toContain("The approver saw this same preview.")
+  // Step 4: the published version's fingerprint, the change record export, and the intact chain.
+  await expect(other.getByTestId("fingerprint")).toContainText("taken at approval")
+  const [download] = await Promise.all([other.waitForEvent("download"), other.getByRole("button", { name: "Export change record" }).click()])
+  expect(download.suggestedFilename()).toBe(`policy-change-record-${first}.json`)
+  expect((await call("/policy-versions/integrity")).body.intact).toBe(true)
 
   // The other pending change is now stale: approval is refused until it is rebased.
   await other.goto(`/policies/changes/${second}`)

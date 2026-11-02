@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { AlertTriangle, ArrowLeft, CheckCircle2, CircleHelp, GitCompare, GitMerge, XCircle } from "lucide-react"
+import { AlertTriangle, ArrowLeft, CheckCircle2, CircleHelp, Download, Fingerprint, GitCompare, GitMerge, XCircle } from "lucide-react"
 import { useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 
@@ -9,7 +9,7 @@ import { ImpactPreview } from "../components/policyChange/ImpactPreview"
 import { PageHeader } from "../components/page/PageHeader"
 import { useToast } from "../context/ToastContext"
 import { useTimeRangeParam, useUrlParam } from "../hooks/useUrlState"
-import { describeItem, describeSide, describeValue, KIND_LABEL, type Checks, type Comparison, type Diff, type Impact, type RebaseConflict, type Review, type VersionLabel } from "../lib/policyChange"
+import { describeFingerprint, describeItem, describeSide, describeValue, KIND_LABEL, type Checks, type Comparison, type Diff, type Impact, type RebaseConflict, type Review, type VersionLabel } from "../lib/policyChange"
 import { rangeKey, rangeQuery } from "../lib/timeRange"
 import "../styles/policy-change.css"
 
@@ -135,6 +135,20 @@ export default function PolicyChangePage() {
     onSuccess: (result) => { refresh(); pushToast({ tone: "success", title: "Published", message: `Version ${result.version_number} is now enforced.` }) },
     onError: failed("Not approved"),
   })
+  // The change record (step 4): any read role may export it; the export itself is recorded.
+  const exportRecord = useMutation({
+    mutationFn: () => call<{ manifest: { record: string } }>(`/policy-versions/${encodeURIComponent(policyId)}/change-record`, { method: "POST" }),
+    onSuccess: (record) => {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(record, null, 2)], { type: "application/json" }))
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `policy-change-record-${policyId}.json`
+      link.click()
+      URL.revokeObjectURL(url)
+      pushToast({ tone: "success", title: "Change record exported", message: `Record ${record.manifest.record.slice(0, 12)}…; the export is recorded in this version's history.` })
+    },
+    onError: failed("Not exported"),
+  })
   const reject = useMutation({
     mutationFn: () => call<VersionLabel>(`/policy-versions/${encodeURIComponent(policyId)}/reject?note=${encodeURIComponent(note.trim())}`, { method: "POST" }),
     onSuccess: () => { setRejecting(false); setNote(""); refresh(); pushToast({ tone: "success", title: "Rejected", message: "The author sees your reason in the history." }) },
@@ -177,6 +191,7 @@ export default function PolicyChangePage() {
   const version = data.version
   const list = versions.data?.versions ?? []
   const others = list.filter((item) => item.policy_id !== version.policy_id)
+  const fingerprint = describeFingerprint(version, formatDate)
 
   return (
     <main className="policy-change gg-page-pad">
@@ -184,13 +199,21 @@ export default function PolicyChangePage() {
         title={`Policy version ${version.version_number}: change review`}
         icon={<GitCompare size={22} />}
         description={version.change_summary}
-        actions={<Link className="gg-button" to="/policies"><ArrowLeft size={16} aria-hidden="true" />All policies</Link>}
+        actions={<>
+          <button type="button" className="gg-button" disabled={exportRecord.isPending} onClick={() => exportRecord.mutate()}><Download size={16} aria-hidden="true" />Export change record</button>
+          <Link className="gg-button" to="/policies"><ArrowLeft size={16} aria-hidden="true" />All policies</Link>
+        </>}
         meta={
           <div className="policy-change__meta" data-testid="change-meta">
             <span className={`policy-change__badge status--${version.status.toLowerCase()}`}>{version.status.replace("_", " ")}</span>
             <span>Drafted by {version.created_by}, {formatDate(version.created_at)}</span>
             {data.base && <span>Based on version {data.base.version_number}</span>}
             {version.approved_by && <span>Approved by {version.approved_by}</span>}
+            {fingerprint && (
+              <span className="policy-change__fingerprint" title={fingerprint.value} data-testid="fingerprint">
+                <Fingerprint size={14} aria-hidden="true" />Fingerprint <code className="gg-code">{fingerprint.value.slice(0, 12)}…</code> {fingerprint.label}
+              </span>
+            )}
           </div>
         }
       />
