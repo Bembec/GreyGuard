@@ -592,7 +592,7 @@ The owner follows P7.5 here. The table is updated with every batch; the detailed
 | 4. Control Graph | ✅ Done, including the 15-second cache (DEV-001 closed) | `p7.5-control-graph-design.md`; `eabf0e1`, `6e381db`, `d3104e5` |
 | 5. Investigation workspace | ✅ Done: workspace, containment, incident package and response targets (SLA, no defaults) | `p7.5-investigation-workspace-design.md` |
 | 6. Decision explainability | ✅ Explanation card done (`d6cbc2f`); it is also reused in the workspace | same design |
-| 7. Safe change management | Not started | |
+| 7. Safe change management | 📝 Design proposed 2026-11-02, waiting for the owner (5 questions) | `p7.5-safe-change-design.md` |
 | 8. Unified action inbox | Not started | |
 | 9. Help and explanation | Not started | |
 | 10. Design quality | Partly done: console design v2 `52c0d93`. **Next after 5 and 6:** visual-regression tests and performance budgets (owner's order) | |
