@@ -592,7 +592,7 @@ The owner follows P7.5 here. The table is updated with every batch; the detailed
 | 4. Control Graph | ✅ Done, including the 15-second cache (DEV-001 closed) | `p7.5-control-graph-design.md`; `eabf0e1`, `6e381db`, `d3104e5` |
 | 5. Investigation workspace | ✅ Done: workspace, containment, incident package and response targets (SLA, no defaults) | `p7.5-investigation-workspace-design.md` |
 | 6. Decision explainability | ✅ Explanation card done (`d6cbc2f`); it is also reused in the workspace | same design |
-| 7. Safe change management | 🔨 **In progress**: design approved and reviewed; step 1 (diff and compare) and step 2 (base check, safe publishing, rebase) done; next step 3, the impact preview | `p7.5-safe-change-design.md`; `dc0aa2a`, `c95c573` |
+| 7. Safe change management | 🔨 **In progress**: design approved and reviewed; step 1 (diff and compare), step 2 (base check, safe publishing, rebase) and step 3 (impact preview) done; next step 4, fingerprints, append-only history and export | `p7.5-safe-change-design.md`; `dc0aa2a`, `c95c573`, `5da43e0` |
 | 8. Unified action inbox | Not started | |
 | 9. Help and explanation | Not started | |
 | 10. Design quality | Partly done: console design v2 `52c0d93`. **Next after 5 and 6:** visual-regression tests and performance budgets (owner's order) | |
@@ -1025,6 +1025,31 @@ Nothing was pushed, published or deployed.
 - **Frontend:** 264 unit tests, type check, lint (no new warnings) and build passed.
 - **Playwright:** 80 passed, twice, 0 flaky. The new test has the author see why they cannot approve, a second Platform Administrator approve, the other change refused as stale, its author rebase it, and the rebased change rejected with a required reason. It changes risk weights only.
 - **Screenshots** at 1440 and 390 px; the "Rebase with these choices" button stretched across the panel and was fixed.
+
+Nothing was pushed, published or deployed.
+
+**P7.5 item 7, step 3: the impact preview, 2026-11-02, commit `5da43e0`.** What publishing a policy version would change, counted from the organization's own records, shown on the change review before approval.
+- **`GET /policy-versions/{id}/impact`** (any read role, read-only, never cached; `backend/app/policy_impact.py`). 30 days by default; the range control widens it, never past retained history (422 beyond it).
+- **The counts:**
+  - *agents affected*: active agents holding a scope for a tool whose decision or weight changes, or every agent when a threshold changes. Suspended, emergency-disabled, revoked and rollout-held agents are excluded and counted apart;
+  - *requests decided differently*: each request in the window replayed against the version's rule, compared with what the agent's **current** policy decides (not the decision recorded at the time). Refused decisions, dry runs, tools GreyGuard cannot execute and agents kept on a rollout are counted apart. A removed tool is BLOCK, as in enforcement. Aggregated in SQL;
+  - *pending approvals* whose tool would no longer be ASK, with the caveat that an approval given afterwards still lets the request run (execution checks the recorded decision; noted as a follow-up in the design);
+  - *open incidents* whose triggering decision this change reverses. Only exact request links count; unlinked incidents are counted as unlinked;
+  - *threshold changes*: the agents already over the new limit but not the old one (suspended on their next request);
+  - *gateways*: each active one receives the version at its next refresh, and how long it may keep the old one at most; nodes past their offline allowance are flagged (they deny until they refresh);
+  - *the rollout*: whether its agents keep its version, already use this one, move with publication (it stages the version approval archives), or it no longer applies.
+- **Limitations are shown on the page**, never hidden: only the rule is replayed; nothing outside the window or retention is counted; the baseline is the current policy.
+- **What the approver saw is recorded.** The page sends the preview's digest with the approval; the server recomputes the preview and records an `IMPACT_AT_APPROVAL` event with its counts and whether the approver saw the same preview, a different one (the data changed), or none. A failed preview never blocks approval: the page asks for an explicit confirmation, which is recorded. *Decision taken here:* the API records a missing preview rather than refusing the approval, so existing API clients keep working and the record stays honest.
+- **Smaller fixes from the review:** the simulator's weight for an unlisted tool is 50, as in enforcement (was 40); a `(org_id, timestamp)` index on `tool_requests` (migration `20261102_40`, and SQLite at startup); the rollout selection is one shared function, so the preview and enforcement cannot disagree on who is in a rollout.
+
+**Verification run:**
+- **Backend:** 1010 passed (574 + 436, in two halves), after the last code change.
+- **New tests:** `test_policy_impact.py`, 26 tests: the replay and its baseline; a removed tool as BLOCK; refused, dry-run and unexecutable requests apart; pending approvals with the caveat; incidents by exact link only, and not counted again when an earlier change already reversed them; scope and weight changes; excluded agents; thresholds; the three rollout effects and the shared bucket; gateways; the 30-day default, a wider range, and the retention limit; another org's records never counted and its versions 404; an auditor reads and changes nothing (database fingerprint); capped lists; the digest; and what approval records (same, different, without, none, refused, failed preview), including a preview over a widened window, which approval recomputes over the same window.
+- **Mutation checks:** 27 of 27 caught: org filters, every exclusion, the three rollout effects and the shared bucket, removed tool as BLOCK, pending and incident rules, threshold basis and "newly over", the window bound, gateways, open and unlinked incidents, weight changes, the digest comparison, the approval record and its window. The first run let "newly over" survive, so a test with an agent already over the old limit was added.
+- **PostgreSQL:** migration 40 rehearsed on postgres:17: up (index present), down (gone), up. Per test on a fresh database: 68 run (impact, safe publishing, policy change, governance), 67 passed and 1 skipped (the SQLite-only startup repair, as in step 2).
+- **Frontend:** 268 unit tests, type check, lint and build passed. The new tests cover the counts and their links, the digest sent with approval, the explicit confirmation when the preview fails, and the plain-language helpers.
+- **Playwright:** 80 passed, 0 flaky. The approval test now checks that the preview loads before approval and that the history records the approver saw the same preview.
+- **Screenshots** at 1440 and 390 px. Empty and populated (served by route interception) states reviewed; numbers in the count tiles sat at different heights when labels wrapped, and "Gateways: receive it" showed with no gateways. Both fixed.
 
 Nothing was pushed, published or deployed.
 
