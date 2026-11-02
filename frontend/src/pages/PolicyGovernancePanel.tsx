@@ -1,5 +1,6 @@
 import { FilePlus2, GitBranch, Plug, Save, Send, ShieldOff } from "lucide-react"
 import { useEffect, useState } from "react"
+import { Link } from "react-router-dom"
 
 import { ConfirmDialog } from "../components/ConfirmDialog"
 import { Panel } from "../components/page/Panel"
@@ -145,7 +146,8 @@ export default function PolicyGovernancePanel() {
               <div className="gg-list__main"><strong>Version {policy.version_number}</strong><small>{policy.change_summary}</small></div>
               <StatusBadge value={policy.status} tone={policy.status === "PUBLISHED" ? "success" : policy.status === "PENDING_APPROVAL" ? "warning" : policy.status === "REJECTED" ? "danger" : "neutral"} />
               <div className="gg-row-actions">
-                <button type="button" className="gg-button" disabled={busy} onClick={() => void review(policy)}>Simulate & review</button>
+                <Link className="gg-button" to={`/policies/changes/${encodeURIComponent(policy.policy_id)}`}>Review changes</Link>
+                <button type="button" className="gg-button" disabled={busy} onClick={() => void review(policy)}>Simulate</button>
                 {policy.status === "PENDING_APPROVAL" && isPlatformAdmin && <>
                   <button type="button" className="gg-button gg-button--primary" disabled={busy} onClick={() => void call(`/policy-versions/${policy.policy_id}/approve`, "POST", undefined, "Version approved")}>Approve</button>
                   <button type="button" className="gg-button gg-button--danger" disabled={busy} onClick={() => void call(`/policy-versions/${policy.policy_id}/reject?note=Rejected%20by%20reviewer`, "POST", undefined, "Version rejected")}>Reject</button>

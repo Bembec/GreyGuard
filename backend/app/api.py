@@ -72,7 +72,7 @@ from .enterprise_sso import (
     initialize_enterprise_sso,
     list_enabled_providers_for_login,
 )
-from . import control_graph, decision_explanation, incident_sla, incident_workspace, organizations
+from . import control_graph, decision_explanation, incident_sla, incident_workspace, organizations, policy_change
 from .time_range import parse_time_range
 from . import entitlements
 from . import billing
@@ -2439,6 +2439,29 @@ def verify_policy_bundle(payload: SignedPolicyBundleRequest, x_admin_pin: str | 
         return verify_signed_policy_bundle(payload.model_dump())
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+# Registered before /policy-versions/{policy_id}, so "compare" is never read as a version id.
+@app.get("/policy-versions/compare")
+def compare_policy_versions(from_id: str = Query(alias="from", min_length=1, max_length=64),
+                            to_id: str = Query(alias="to", min_length=1, max_length=64),
+                            x_admin_pin: str | None = Header(default=None)):
+    """What changes between two of the org's policy versions (P7.5 item 7). Any read role."""
+    org_id = organizations.resolve_org_id(require_admin(x_admin_pin))
+    try:
+        return policy_change.compare(from_id, to_id, org_id=org_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Policy version not found.") from error
+
+
+@app.get("/policy-versions/{policy_id}/review")
+def review_policy_version(policy_id: str, x_admin_pin: str | None = Header(default=None)):
+    """A version against the published one, and whether it is still based on it. Any read role."""
+    org_id = organizations.resolve_org_id(require_admin(x_admin_pin))
+    try:
+        return policy_change.review(policy_id, org_id=org_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Policy version not found.") from error
 
 
 @app.get("/policy-versions/{policy_id}")

@@ -20,6 +20,7 @@ import ToolRequestsPage from "../pages/ToolRequestsPage"
 import RequestDetailPage from "../pages/RequestDetailPage"
 import ApprovalsPage from "../pages/ApprovalsPage"
 import PoliciesPage from "../pages/PoliciesPage"
+import PolicyChangePage from "../pages/PolicyChangePage"
 import RiskCenterPage from "../pages/RiskCenterPage"
 import AuditTrailPage from "../pages/AuditTrailPage"
 import IncidentCenterPage from "../pages/IncidentCenterPage"
@@ -116,6 +117,7 @@ export function AppRoutes() {
         />
         <Route path="/requests/:requestId" element={<RequestDetailPage />} />
         <Route path="/incidents/:alertId" element={<IncidentWorkspacePage />} />
+        <Route path="/policies/changes/:policyId" element={<PolicyChangePage />} />
 
         <Route
           path="/approvals"
