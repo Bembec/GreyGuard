@@ -592,7 +592,7 @@ The owner follows P7.5 here. The table is updated with every batch; the detailed
 | 4. Control Graph | ✅ Done, including the 15-second cache (DEV-001 closed) | `p7.5-control-graph-design.md`; `eabf0e1`, `6e381db`, `d3104e5` |
 | 5. Investigation workspace | ✅ Done: workspace, containment, incident package and response targets (SLA, no defaults) | `p7.5-investigation-workspace-design.md` |
 | 6. Decision explainability | ✅ Explanation card done (`d6cbc2f`); it is also reused in the workspace | same design |
-| 7. Safe change management | 🔨 **In progress**: design approved and reviewed; step 1 (diff and compare) done; next step 2, the base check and safe publishing | `p7.5-safe-change-design.md` |
+| 7. Safe change management | 🔨 **In progress**: design approved and reviewed; step 1 (diff and compare) and step 2 (base check, safe publishing, rebase) done; next step 3, the impact preview | `p7.5-safe-change-design.md`; `dc0aa2a`, `c95c573` |
 | 8. Unified action inbox | Not started | |
 | 9. Help and explanation | Not started | |
 | 10. Design quality | Partly done: console design v2 `52c0d93`. **Next after 5 and 6:** visual-regression tests and performance budgets (owner's order) | |
@@ -999,6 +999,32 @@ Nothing was pushed, published or deployed.
 - **Frontend:** 259 unit tests (5 new), type check, lint (no new warnings) and build passed.
 - **Playwright:** 79 passed, 0 flaky. The new test opens a real draft from Policies and checks the diff and the phone layout.
 - **Screenshots** at 1440 and 390 px showed authors as internal ids and a stray marker on phones; both were fixed.
+
+Nothing was pushed, published or deployed.
+
+**P7.5 item 7, step 2: the base check and safe publishing, 2026-11-02, commit `c95c573`.** This fixes the bug the design found: approving a draft based on an older version silently undid every change published since.
+- **Approval is one compare-and-swap** (`policy_control.approve_policy`). The base is archived only `WHERE status = 'PUBLISHED'` and the version published only `WHERE status = 'PENDING_APPROVAL'`; each must change exactly one row, or nothing is kept. Approval is refused (409, reason in `X-GreyGuard-Refusal`) when:
+  - the approver drafted, edited, submitted or rebased any version in the change's lineage (`four_eyes`);
+  - the version is not based on the published one (`stale`);
+  - its content is identical to the published one (`identical`);
+  - a saved test fails (`tests_failing`);
+  - conflict findings were not acknowledged (`conflicts_unacknowledged`); an acknowledgement is recorded as an event.
+- **One published version per organization**, enforced by the database: migration `20261102_39` adds a unique partial index, after repairing any existing duplicates (the highest version stays published, as enforcement already used it; each repair is recorded as `ARCHIVED_DUPLICATE_PUBLISHED`). SQLite does the same at startup.
+- **Rebase** (`POST /policy-versions/{id}/rebase`): a three-way merge of the change onto the published version, as a new draft; the old version becomes `SUPERSEDED`. Items changed in both places come back as conflicts (409), and the author chooses which side to keep for each.
+- **Submit** refuses an unchanged draft and warns (does not block) when the base is stale or saved tests fail. Saved tests follow every new draft.
+- **Reject** requires a reason of at least 3 characters, shown to the author.
+- **Rollouts** (owner decision): a rollout applies only while its version is pending or published. Archiving or rejecting a version ends its rollouts, each with a `POLICY_ROLLOUT_ENDED` event.
+- **Permissions:** every policy write is mapped explicitly to `admin:manage`; simulate and run-tests are reads. The route agrees: drafting is for Platform Admins (owner decision; analysts later, FU-SC-01).
+- **Page:** the change review shows the checks, "Why can't I approve?", approve with conflict acknowledgement, reject with a reason, and rebase with a choice for each conflict. In Policies, other admins see "Review to approve" instead of approving from the list.
+
+**Verification run:**
+- **Backend:** 983 passed (574 + 409, in two halves), plus 1 test added after the mutation checks, which passes.
+- **New tests:** `test_policy_safe_publish.py`, 23 tests: the silent-overwrite scenario now refused; rebase with and without conflicts, and the three-way merge; two approvals racing, and a version rejected during its approval, never publish; the database refuses a second published version; duplicate repair; four-eyes across edit, submit and rebase; identical, failing tests and unacknowledged conflicts; rollouts of rejected and archived versions; the permission map, analyst refusal and a read-only auditor; the review's reasons; 409 codes; tenant isolation.
+- **Mutation checks:** 17 of 17 caught. One more mutant (removing the explicit `/policy-versions` mapping) is equivalent, since the fall-through default is also `admin:manage`; the map test pins it anyway. The first run let the publish-side compare-and-swap survive, so the rejected-during-approval test was added.
+- **PostgreSQL:** migration 39 rehearsed on postgres:17 with seeded duplicates: two duplicates repaired with events, another org untouched, a second publish refused by the index, then down and up again. Per test on a fresh database: 67 run (policy change, governance, safe publishing, Control Graph), 66 passed and 1 skipped (the startup repair, which PostgreSQL does in the migration instead).
+- **Frontend:** 264 unit tests, type check, lint (no new warnings) and build passed.
+- **Playwright:** 80 passed, twice, 0 flaky. The new test has the author see why they cannot approve, a second Platform Administrator approve, the other change refused as stale, its author rebase it, and the rebased change rejected with a required reason. It changes risk weights only.
+- **Screenshots** at 1440 and 390 px; the "Rebase with these choices" button stretched across the panel and was fixed.
 
 Nothing was pushed, published or deployed.
 
