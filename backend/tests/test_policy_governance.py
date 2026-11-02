@@ -1,12 +1,15 @@
 import pytest
 
-from backend.app import policy_control
+from backend.app import policy_control, policy_integrations
 
 
 @pytest.fixture
 def policy_database(tmp_path, monkeypatch):
     database = tmp_path / "policy.db"
     monkeypatch.setattr(policy_control, "database_path", database)
+    monkeypatch.setattr(policy_integrations, "database_path", database)
+    # As the API's startup does: approval and rejection also end rollouts (P7.5 item 7).
+    policy_integrations.initialize_policy_integrations()
     policy_control.initialize_policy_control(
         {"read_file": "ALLOW", "delete_file": "ASK", "send_email": "BLOCK"},
         {"read_file": 0, "delete_file": 20, "send_email": 40},
@@ -39,14 +42,15 @@ def test_policy_test_cases_execute(policy_database):
 
 
 def test_four_eyes_approval_blocks_creator(policy_database):
+    # A real change (an identical draft can no longer be submitted, P7.5 item 7).
     draft = policy_control.create_policy_draft(
-        policy_database["permissions"], policy_database["risk_weights"], 3, 100,
+        policy_database["permissions"], {**policy_database["risk_weights"], "read_file": 7}, 3, 100,
         "Require separate approval", "admin-one", org_id="org_default"
     )
     policy_control.submit_policy(draft["policy_id"], "admin-one", org_id="org_default")
     with pytest.raises(ValueError, match="Four-eyes"):
-        policy_control.approve_policy(draft["policy_id"], "admin-one", org_id="org_default")
-    approved = policy_control.approve_policy(draft["policy_id"], "admin-two", org_id="org_default")
+        policy_control.approve_policy(draft["policy_id"], "admin-one", org_id="org_default", acknowledge_conflicts=True)
+    approved = policy_control.approve_policy(draft["policy_id"], "admin-two", org_id="org_default", acknowledge_conflicts=True)
     assert approved["status"] == "PUBLISHED"
 
 

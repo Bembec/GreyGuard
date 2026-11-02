@@ -54,7 +54,10 @@ export default function PolicyGovernancePanel() {
     setBusy(true)
     try {
       const result = await adminCall<T>(path, sessionToken, { method, body })
-      pushToast({ tone: "success", title: success, message: "The policy change was recorded." })
+      const warnings = (result as { warnings?: string[] } | undefined)?.warnings ?? []
+      pushToast(warnings.length
+        ? { tone: "warning", title: success, message: warnings.join(" ") }
+        : { tone: "success", title: success, message: "The policy change was recorded." })
       await load()
       return result
     } catch (error) {
@@ -82,9 +85,9 @@ export default function PolicyGovernancePanel() {
   const startRollout = (policy: Policy) => call("/policy-rollouts", "POST", { policy_id: policy.policy_id, percentage: 0, agent_allowlist: [] }, "Rollout staged")
 
   if (!sessionToken) return null
-  // POST /policy-versions/drafts, PUT .../draft and POST .../submit all call require_policy_editor()
-  // server-side (backend/app/api.py) - PLATFORM_ADMIN and SECURITY_ANALYST only, not AUDITOR.
-  const canEditPolicy = administrator?.role !== "AUDITOR"
+  // Drafting is for Platform Admins (owner decision, 2026-11-02; analysts later, FU-SC-01): the
+  // permission layer and require_policy_editor() both enforce it server-side.
+  const canEditPolicy = administrator?.role === "PLATFORM_ADMIN"
   const isPlatformAdmin = administrator?.role === "PLATFORM_ADMIN"
 
   return (
@@ -111,7 +114,7 @@ export default function PolicyGovernancePanel() {
         {draft && (
           <section className="gg-card" aria-label={`Draft version ${draft.version_number}`}>
             <header className="gg-card__header"><div><h3>Draft · version {draft.version_number}</h3><small>Edit, save, then submit for a second administrator's approval.</small></div><StatusBadge value="DRAFT" tone="info" /></header>
-            {!canEditPolicy && <p className="gg-readonly-note">Your role has read-only access to policy drafts. Platform Administrator or Security Analyst access is required to edit or submit them.</p>}
+            {!canEditPolicy && <p className="gg-readonly-note">Your role has read-only access to policy drafts. Preparing policy changes needs the Platform Administrator role; you can still open any version's change review.</p>}
             <div className="gg-form__row">
               <label className="gg-field">Change summary<input value={draft.change_summary} disabled={!canEditPolicy} onChange={(event) => setDraft({ ...draft, change_summary: event.target.value })} /></label>
               <label className="gg-field">Risk threshold<input type="number" value={draft.max_risk_score} disabled={!canEditPolicy} onChange={(event) => setDraft({ ...draft, max_risk_score: Number(event.target.value) })} /></label>
@@ -148,10 +151,10 @@ export default function PolicyGovernancePanel() {
               <div className="gg-row-actions">
                 <Link className="gg-button" to={`/policies/changes/${encodeURIComponent(policy.policy_id)}`}>Review changes</Link>
                 <button type="button" className="gg-button" disabled={busy} onClick={() => void review(policy)}>Simulate</button>
-                {policy.status === "PENDING_APPROVAL" && isPlatformAdmin && <>
-                  <button type="button" className="gg-button gg-button--primary" disabled={busy} onClick={() => void call(`/policy-versions/${policy.policy_id}/approve`, "POST", undefined, "Version approved")}>Approve</button>
-                  <button type="button" className="gg-button gg-button--danger" disabled={busy} onClick={() => void call(`/policy-versions/${policy.policy_id}/reject?note=Rejected%20by%20reviewer`, "POST", undefined, "Version rejected")}>Reject</button>
-                </>}
+                {/* Approval happens on the change review, where the diff and the checks are shown. */}
+                {policy.status === "PENDING_APPROVAL" && isPlatformAdmin && (
+                  <Link className="gg-button gg-button--primary" to={`/policies/changes/${encodeURIComponent(policy.policy_id)}`}>Review to approve</Link>
+                )}
                 {policy.status === "ARCHIVED" && isPlatformAdmin && <button type="button" className="gg-button" disabled={busy} onClick={() => void call(`/policy-versions/${policy.policy_id}/rollback`, "POST", undefined, "Rollback draft created")}>Rollback draft</button>}
                 {policy.status === "PENDING_APPROVAL" && isPlatformAdmin && <button type="button" className="gg-button" disabled={busy} onClick={() => void startRollout(policy)}><GitBranch size={14} aria-hidden="true" />Stage at 0%</button>}
               </div>

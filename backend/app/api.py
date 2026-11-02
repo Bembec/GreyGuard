@@ -72,7 +72,7 @@ from .enterprise_sso import (
     initialize_enterprise_sso,
     list_enabled_providers_for_login,
 )
-from . import control_graph, decision_explanation, incident_sla, incident_workspace, organizations, policy_change
+from . import control_graph, decision_explanation, incident_sla, incident_workspace, organizations, policy_change, policy_control
 from .time_range import parse_time_range
 from . import entitlements
 from . import billing
@@ -2132,17 +2132,17 @@ def health():
 
 
 def require_policy_editor(x_admin_pin):
-    """Allow Platform Admins and Security Analysts to edit drafts."""
+    """Drafting policy is for Platform Admins (owner decision, 2026-11-02: analysts later, FU-SC-01).
+
+    The permission layer already required admin:manage for every policy write; this states it
+    here too, so the route and the layer agree instead of one silently overriding the other."""
 
     administrator = require_admin(x_admin_pin)
 
-    if administrator["role"] not in {
-        "PLATFORM_ADMIN",
-        "SECURITY_ANALYST",
-    }:
+    if administrator["role"] != "PLATFORM_ADMIN":
         raise HTTPException(
             status_code=403,
-            detail="This role cannot modify policy drafts.",
+            detail="Only a Platform Administrator can prepare policy changes.",
         )
 
     return administrator
@@ -2280,22 +2280,48 @@ def submit_policy_version(policy_id: str, x_admin_pin: str | None = Header(defau
 
 
 @app.post("/policy-versions/{policy_id}/approve")
-def approve_policy_version(policy_id: str, x_admin_pin: str | None = Header(default=None)):
+def approve_policy_version(policy_id: str, acknowledge_conflicts: bool = Query(default=False),
+                           x_admin_pin: str | None = Header(default=None)):
     administrator = require_platform_admin(x_admin_pin)
     try:
         # Publishing is enforcement: the agent's org's published policy is read on every
         # decision (main.evaluate_action()), so there is no process-wide copy to update - before
         # P2.2's policy batch, approval overwrote one shared in-memory policy for every org, and a
         # restart silently reverted enforcement to the built-in rules.
-        return approve_policy(policy_id, policy_actor(administrator), org_id=organizations.resolve_org_id(administrator))
+        return approve_policy(policy_id, policy_actor(administrator), org_id=organizations.resolve_org_id(administrator),
+                              acknowledge_conflicts=acknowledge_conflicts)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except policy_control.ApprovalRefused as error:
+        # 409: the request is valid, but the change may not be published in its current state.
+        raise HTTPException(status_code=409, detail=str(error), headers={"X-GreyGuard-Refusal": error.code}) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+class PolicyRebaseRequest(BaseModel):
+    """For each conflicting item ("tool:<name>" or "threshold:<name>"), which side to keep."""
+
+    resolutions: dict[str, Literal["draft", "published"]] = Field(default_factory=dict, max_length=500)
+
+
+@app.post("/policy-versions/{policy_id}/rebase", status_code=201)
+def rebase_policy_version(policy_id: str, payload: PolicyRebaseRequest | None = None, x_admin_pin: str | None = Header(default=None)):
+    """A new draft with this version's own changes on the published version (P7.5 item 7)."""
+    administrator = require_policy_editor(x_admin_pin)
+    try:
+        return policy_change.rebase(policy_id, policy_actor(administrator), (payload.resolutions if payload else None),
+                                    org_id=organizations.resolve_org_id(administrator))
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Policy version not found.") from error
+    except policy_change.RebaseConflict as error:
+        raise HTTPException(status_code=409, detail={"message": str(error), "conflicts": error.conflicts}) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.post("/policy-versions/{policy_id}/reject")
-def reject_policy_version(policy_id: str, note: str = Query(default="Policy change rejected."), x_admin_pin: str | None = Header(default=None)):
+def reject_policy_version(policy_id: str, note: str = Query(min_length=3, max_length=1000), x_admin_pin: str | None = Header(default=None)):
     administrator = require_platform_admin(x_admin_pin)
     try:
         return reject_policy(policy_id, policy_actor(administrator), note, org_id=organizations.resolve_org_id(administrator))
@@ -2457,9 +2483,10 @@ def compare_policy_versions(from_id: str = Query(alias="from", min_length=1, max
 @app.get("/policy-versions/{policy_id}/review")
 def review_policy_version(policy_id: str, x_admin_pin: str | None = Header(default=None)):
     """A version against the published one, and whether it is still based on it. Any read role."""
-    org_id = organizations.resolve_org_id(require_admin(x_admin_pin))
+    administrator = require_admin(x_admin_pin)
+    org_id = organizations.resolve_org_id(administrator)
     try:
-        return policy_change.review(policy_id, org_id=org_id)
+        return policy_change.review(policy_id, org_id=org_id, viewer=administrator, viewer_actor=policy_actor(administrator))
     except KeyError as error:
         raise HTTPException(status_code=404, detail="Policy version not found.") from error
 

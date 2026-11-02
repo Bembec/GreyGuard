@@ -1,25 +1,55 @@
-import { useQuery } from "@tanstack/react-query"
-import { AlertTriangle, ArrowLeft, GitCompare } from "lucide-react"
-import { Link, useParams } from "react-router-dom"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { AlertTriangle, ArrowLeft, CheckCircle2, CircleHelp, GitCompare, GitMerge, XCircle } from "lucide-react"
+import { useState } from "react"
+import { Link, useNavigate, useParams } from "react-router-dom"
 
 import { EmptyState, ErrorState, LoadingState } from "../components/AsyncState"
+import { ConfirmDialog } from "../components/ConfirmDialog"
 import { PageHeader } from "../components/page/PageHeader"
+import { useToast } from "../context/ToastContext"
 import { useUrlParam } from "../hooks/useUrlState"
-import { describeSide, KIND_LABEL, type Comparison, type Diff, type Review, type VersionLabel } from "../lib/policyChange"
+import { describeItem, describeSide, describeValue, KIND_LABEL, type Checks, type Comparison, type Diff, type RebaseConflict, type Review, type VersionLabel } from "../lib/policyChange"
 import "../styles/policy-change.css"
 
 const API = import.meta.env.VITE_API_BASE_URL ?? "/api"
 
 class HttpError extends Error {
   status: number
-  constructor(message: string, status: number) { super(message); this.status = status }
+  detail: unknown
+  constructor(message: string, status: number, detail: unknown) { super(message); this.status = status; this.detail = detail }
 }
 
-async function call<T>(path: string): Promise<T> {
-  const response = await fetch(`${API}${path}`, { headers: { "X-Admin-Pin": sessionStorage.getItem("greyguard_admin_pin") ?? "" } })
+async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${API}${path}`, {
+    ...init, headers: { "Content-Type": "application/json", "X-Admin-Pin": sessionStorage.getItem("greyguard_admin_pin") ?? "", ...init.headers },
+  })
   const body = await response.json().catch(() => ({}))
-  if (!response.ok) throw new HttpError((body as { detail?: string }).detail ?? `Request failed with status ${response.status}.`, response.status)
+  if (!response.ok) {
+    const detail = (body as { detail?: unknown }).detail
+    const message = typeof detail === "string" ? detail : (detail as { message?: string } | undefined)?.message ?? `Request failed with status ${response.status}.`
+    throw new HttpError(message, response.status, detail)
+  }
   return body as T
+}
+
+function Check({ ok, warn, children }: { ok: boolean; warn?: boolean; children: React.ReactNode }) {
+  const Icon = ok ? CheckCircle2 : warn ? AlertTriangle : XCircle
+  return <li className={ok ? "is-ok" : warn ? "is-warn" : "is-bad"}><Icon size={15} aria-hidden="true" /><span>{children}</span></li>
+}
+
+function ChecksList({ checks }: { checks: Checks }) {
+  return (
+    <ul className="policy-change__checks" aria-label="Checks before approval">
+      <Check ok={checks.base_is_published}>{checks.base_is_published ? "Based on the published version." : "Based on an older version: rebase before approval."}</Check>
+      <Check ok={!checks.identical}>{checks.identical ? "Identical to the published version: nothing to approve." : "Changes the published policy."}</Check>
+      <Check ok={checks.tests.state !== "failing"} warn={checks.tests.state === "none"}>
+        {checks.tests.state === "none" ? "No saved tests for this policy." : checks.tests.state === "passing" ? `All ${checks.tests.total} saved tests pass.` : `${checks.tests.failed.length} of ${checks.tests.total} saved tests fail: ${checks.tests.failed.join(", ")}.`}
+      </Check>
+      <Check ok={checks.conflicts.length === 0} warn>
+        {checks.conflicts.length === 0 ? "No conflict findings." : `${checks.conflicts.length} conflict finding${checks.conflicts.length === 1 ? "" : "s"} to acknowledge: ${checks.conflicts.map((item) => `${item.action} (${item.detail})`).join("; ")}`}
+      </Check>
+    </ul>
+  )
 }
 
 function formatDate(value: string | null) {
@@ -63,7 +93,41 @@ function DiffView({ diff, beforeLabel, afterLabel }: { diff: Diff; beforeLabel: 
 
 export default function PolicyChangePage() {
   const { policyId = "" } = useParams()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { pushToast } = useToast()
   const [compareWith, setCompareWith] = useUrlParam("compare", "published")
+  const [acknowledged, setAcknowledged] = useState(false)
+  const [rejecting, setRejecting] = useState(false)
+  const [note, setNote] = useState("")
+  const [mergeConflicts, setMergeConflicts] = useState<RebaseConflict[] | null>(null)
+  const [choices, setChoices] = useState<Record<string, "draft" | "published">>({})
+  const refresh = () => { void queryClient.invalidateQueries({ queryKey: ["policy-review"] }); void queryClient.invalidateQueries({ queryKey: ["policy-versions-list"] }) }
+  const failed = (title: string) => (error: Error) => pushToast({ tone: "error", title, message: error.message })
+
+  const approve = useMutation({
+    mutationFn: () => call<VersionLabel>(`/policy-versions/${encodeURIComponent(policyId)}/approve?acknowledge_conflicts=${acknowledged}`, { method: "POST" }),
+    onSuccess: (result) => { refresh(); pushToast({ tone: "success", title: "Published", message: `Version ${result.version_number} is now enforced.` }) },
+    onError: failed("Not approved"),
+  })
+  const reject = useMutation({
+    mutationFn: () => call<VersionLabel>(`/policy-versions/${encodeURIComponent(policyId)}/reject?note=${encodeURIComponent(note.trim())}`, { method: "POST" }),
+    onSuccess: () => { setRejecting(false); setNote(""); refresh(); pushToast({ tone: "success", title: "Rejected", message: "The author sees your reason in the history." }) },
+    onError: failed("Not rejected"),
+  })
+  const rebase = useMutation({
+    mutationFn: (resolutions: Record<string, string>) => call<VersionLabel>(`/policy-versions/${encodeURIComponent(policyId)}/rebase`, { method: "POST", body: JSON.stringify({ resolutions }) }),
+    onSuccess: (result) => {
+      setMergeConflicts(null); setChoices({}); refresh()
+      pushToast({ tone: "success", title: "Rebased", message: `Version ${result.version_number} holds this change on top of the published version. Submit it for approval.` })
+      navigate(`/policies/changes/${encodeURIComponent(result.policy_id)}`)
+    },
+    onError: (error: Error) => {
+      const detail = error instanceof HttpError ? (error.detail as { conflicts?: RebaseConflict[] } | undefined) : undefined
+      if (detail?.conflicts) { setMergeConflicts(detail.conflicts); return }
+      failed("Not rebased")(error)
+    },
+  })
 
   const review = useQuery({ queryKey: ["policy-review", policyId], queryFn: () => call<Review>(`/policy-versions/${encodeURIComponent(policyId)}/review`) })
   const versions = useQuery({ queryKey: ["policy-versions-list"], queryFn: () => call<{ versions: VersionLabel[] }>("/policy-versions") })
@@ -109,6 +173,50 @@ export default function PolicyChangePage() {
       {data.stale_note && (
         <p className="policy-change__stale" role="alert"><AlertTriangle size={16} aria-hidden="true" /><span><strong>Based on an older version.</strong> {data.stale_note}</span></p>
       )}
+
+      <section className="policy-change__panel" aria-labelledby="checks-heading">
+        <h2 id="checks-heading">Checks before approval</h2>
+        <ChecksList checks={data.checks} />
+        {data.checks.can_rebase && (
+          <div className="policy-change__actions">
+            <button type="button" className="gg-button gg-button--primary" disabled={rebase.isPending} onClick={() => rebase.mutate({})}><GitMerge size={16} aria-hidden="true" />Rebase onto the published version</button>
+          </div>
+        )}
+        {mergeConflicts && (
+          <div className="policy-change__merge" role="group" aria-labelledby="merge-heading">
+            <h3 id="merge-heading">Changed in both places: choose what to keep</h3>
+            {mergeConflicts.map((conflict) => (
+              <fieldset key={conflict.item}>
+                <legend><code className="gg-code">{describeItem(conflict.item)}</code> was {describeValue(conflict.base)}</legend>
+                <label><input type="radio" name={conflict.item} checked={choices[conflict.item] === "draft"} onChange={() => setChoices({ ...choices, [conflict.item]: "draft" })} /> This change: {describeValue(conflict.draft)}</label>
+                <label><input type="radio" name={conflict.item} checked={choices[conflict.item] === "published"} onChange={() => setChoices({ ...choices, [conflict.item]: "published" })} /> Published: {describeValue(conflict.published)}</label>
+              </fieldset>
+            ))}
+            <button type="button" className="gg-button gg-button--primary" disabled={rebase.isPending || mergeConflicts.some((conflict) => !choices[conflict.item])} onClick={() => rebase.mutate(choices)}>Rebase with these choices</button>
+          </div>
+        )}
+        {data.checks.can_approve && data.checks.conflicts.length > 0 && (
+          <label className="policy-change__ack"><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} /> I have read the conflict findings above and still want to publish. (Recorded with the approval.)</label>
+        )}
+        {(data.checks.can_approve || data.checks.can_reject) && (
+          <div className="policy-change__actions">
+            <button type="button" className="gg-button gg-button--primary" disabled={!data.checks.can_approve || approve.isPending || (data.checks.conflicts.length > 0 && !acknowledged)} onClick={() => approve.mutate()}>Approve and publish</button>
+            {data.checks.can_reject && <button type="button" className="gg-button gg-button--danger" onClick={() => setRejecting(true)}>Reject</button>}
+          </div>
+        )}
+        {!data.checks.can_approve && data.checks.approve_unavailable_reason && version.status === "PENDING_APPROVAL" && (
+          <p className="policy-change__why"><CircleHelp size={14} aria-hidden="true" /><span><strong>Why can't I approve?</strong> {data.checks.approve_unavailable_reason}</span></p>
+        )}
+        <p className="policy-change__rollback">If a published change goes wrong: open the previous version from Policies and create a rollback draft (it is approved like any change). To stop a tool or an agent at once, use emergency controls.</p>
+      </section>
+
+      <ConfirmDialog open={rejecting} title="Reject this change?" tone="warning" description="The version will not be published. Your reason is recorded and shown to its author."
+        confirmLabel="Reject" busy={reject.isPending} confirmDisabled={note.trim().length < 3} onCancel={() => setRejecting(false)} onConfirm={() => reject.mutate()}>
+        <div className="policy-change__note">
+          <label htmlFor="reject-note">Reason (at least 3 characters)</label>
+          <textarea id="reject-note" value={note} maxLength={1000} onChange={(event) => setNote(event.target.value)} />
+        </div>
+      </ConfirmDialog>
 
       <section className="policy-change__panel" aria-labelledby="diff-heading">
         <header className="policy-change__panel-header">

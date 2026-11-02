@@ -365,7 +365,8 @@ def publish(org_id, permissions_update):
         {**current["permissions"], **permissions_update}, current["risk_weights"],
         current["max_blocked_attempts"], current["max_risk_score"], "Tenancy test", "author", org_id=org_id)
     policy_control.submit_policy(draft["policy_id"], "author", org_id=org_id)
-    return policy_control.approve_policy(draft["policy_id"], "approver", org_id=org_id)
+    # The policy may carry conflict findings; this helper publishes, so it acknowledges them (P7.5 item 7).
+    return policy_control.approve_policy(draft["policy_id"], "approver", org_id=org_id, acknowledge_conflicts=True)
 
 
 def test_each_org_enforces_its_own_published_policy(tenants):

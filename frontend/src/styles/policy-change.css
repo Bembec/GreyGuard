@@ -30,3 +30,20 @@
   .policy-change__table td:nth-of-type(2)::before { content: "Before: "; color: var(--gg-text-muted); }
   .policy-change__table td:nth-of-type(3)::before { content: "After: "; color: var(--gg-text-muted); }
 }
+.policy-change__panel h2 { margin: 0; font-size: 1rem; }
+.policy-change__checks { display: grid; gap: 0.45rem; margin: 0; padding: 0; list-style: none; font-size: 0.88rem; }
+.policy-change__checks li { display: flex; gap: 0.5rem; align-items: flex-start; }
+.policy-change__checks svg { flex: none; margin-top: 0.15rem; }
+.policy-change__checks .is-ok svg { color: #86efac; }
+.policy-change__checks .is-warn svg { color: #fcd34d; }
+.policy-change__checks .is-bad svg { color: #fda4af; }
+.policy-change__actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.policy-change__ack { display: flex; gap: 0.5rem; align-items: flex-start; font-size: 0.86rem; }
+.policy-change__why, .policy-change__rollback { display: flex; gap: 0.45rem; align-items: flex-start; margin: 0; color: var(--gg-text-muted); font-size: 0.82rem; }
+.policy-change__merge { display: grid; gap: 0.6rem; padding: 0.8rem; border: 1px solid rgba(251, 191, 36, 0.35); border-radius: var(--gg-radius-sm); }
+.policy-change__merge h3 { margin: 0; font-size: 0.92rem; }
+.policy-change__merge fieldset { display: grid; gap: 0.3rem; margin: 0; padding: 0.5rem 0.7rem; border: 1px solid var(--gg-border); border-radius: var(--gg-radius-sm); font-size: 0.86rem; }
+.policy-change__merge > .gg-button { justify-self: start; }
+.policy-change__note { display: grid; gap: 0.4rem; margin-top: 0.8rem; }
+.policy-change__note label { color: #cbd5e1; font-size: 0.82rem; }
+.policy-change__note textarea { min-height: 4.5rem; padding: 0.45rem 0.55rem; border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 8px; color: #f1f5f9; background: #020617; font: inherit; resize: vertical; }

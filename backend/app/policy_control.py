@@ -14,7 +14,25 @@ POLICY_STATUSES = {
     "PUBLISHED",
     "ARCHIVED",
     "REJECTED",
+    "SUPERSEDED",  # replaced by a rebased draft (P7.5 item 7)
 }
+
+# Events that make an administrator part of a change: they may not approve it (four-eyes).
+AUTHORING_EVENTS = ("DRAFT_CREATED", "DRAFT_UPDATED", "SUBMITTED_FOR_APPROVAL", "REBASED")
+CONTENT_FIELDS = ("permissions", "risk_weights", "max_blocked_attempts", "max_risk_score")
+
+
+class ApprovalRefused(ValueError):
+    """A change that may not be published as it is. `code` says why, for the interface."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def policy_content(version):
+    """What a version enforces: never its id, number, status or authors."""
+    return {field: version[field] for field in CONTENT_FIELDS}
 
 
 def utc_now():
@@ -325,8 +343,27 @@ def create_policy_draft(
             normalized_summary,
             org_id=org_id,
         )
+        # Saved tests belong to the policy, not to one version: they follow every new draft.
+        carry_tests_forward(connection, active["policy_id"], policy_id, org_id=org_id)
 
     return get_policy_version(policy_id, org_id=org_id)
+
+
+def carry_tests_forward(connection, source_policy_id, target_policy_id, *, org_id):
+    """Copy the source version's saved tests to a new draft, without duplicating any it has."""
+    existing = {(row["name"], row["action"], row["expected_decision"], row["has_scope"], row["suspended"]) for row in connection.execute(
+        "SELECT * FROM policy_test_cases WHERE policy_id = ? AND org_id = ?", (target_policy_id, org_id)).fetchall()}
+    for row in connection.execute("SELECT * FROM policy_test_cases WHERE policy_id = ? AND org_id = ? ORDER BY created_at",
+                                  (source_policy_id, org_id)).fetchall():
+        key = (row["name"], row["action"], row["expected_decision"], row["has_scope"], row["suspended"])
+        if key in existing:
+            continue
+        existing.add(key)
+        connection.execute(
+            "INSERT INTO policy_test_cases (test_id, policy_id, name, action, expected_decision, has_scope, suspended, created_at, org_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(uuid4()), target_policy_id, row["name"], row["action"], row["expected_decision"], row["has_scope"], row["suspended"],
+             utc_now(), org_id))
 
 
 def update_policy_draft(
@@ -407,49 +444,137 @@ def update_policy_draft(
 
 
 def submit_policy(policy_id, actor, *, org_id):
-    """Freeze a draft and send it for approval."""
+    """Freeze a draft and send it for approval. An unchanged draft is refused; a stale base or
+    failing saved tests are returned as warnings (they block approval, not submission)."""
+    version = get_policy_version(policy_id, org_id=org_id)
+    if version["status"] != "DRAFT":
+        raise ValueError("Only draft policies can be submitted.")
+    published = get_published_policy(org_id=org_id)
+    if published is not None and policy_content(version) == policy_content(published):
+        raise ValueError("This draft is identical to the published version; there is nothing to submit.")
+    tests = run_policy_tests(policy_id, org_id=org_id)
     with connect() as connection:
-        row = connection.execute("SELECT status FROM policy_versions WHERE policy_id = ? AND org_id = ?", (policy_id, org_id)).fetchone()
-        if row is None:
-            raise KeyError("Policy version not found.")
-        if row["status"] != "DRAFT":
+        changed = connection.execute("UPDATE policy_versions SET status = 'PENDING_APPROVAL', submitted_at = ? WHERE policy_id = ? AND org_id = ? AND status = 'DRAFT'",
+                                     (utc_now(), policy_id, org_id)).rowcount
+        if changed != 1:
             raise ValueError("Only draft policies can be submitted.")
-        connection.execute("UPDATE policy_versions SET status = 'PENDING_APPROVAL', submitted_at = ? WHERE policy_id = ? AND org_id = ?", (utc_now(), policy_id, org_id))
         add_policy_event(connection, policy_id, actor, "SUBMITTED_FOR_APPROVAL", "Policy locked pending Platform Admin review.", org_id=org_id)
-    return get_policy_version(policy_id, org_id=org_id)
+    warnings = []
+    if published is not None and version["supersedes_policy_id"] != published["policy_id"]:
+        warnings.append(f"Version {published['version_number']} was published after this draft was started: it must be rebased before it can be approved.")
+    if tests["total"] and not tests["passed"]:
+        failed = sum(1 for item in tests["results"] if not item["passed"])
+        warnings.append(f"{failed} of {tests['total']} saved tests fail: approval stays blocked until they pass.")
+    return {**get_policy_version(policy_id, org_id=org_id), "warnings": warnings}
 
 
-def approve_policy(policy_id, actor, *, org_id):
-    """Publish an approved policy and archive the org's previous version.
+def change_lineage(connection, policy_id, *, org_id):
+    """This version and every version it was rebased from (REBASED events name their source)."""
+    lineage, current = [policy_id], policy_id
+    while True:
+        row = connection.execute("SELECT note FROM policy_change_events WHERE policy_id = ? AND org_id = ? AND event_type = 'REBASED' ORDER BY event_id LIMIT 1",
+                                 (current, org_id)).fetchone()
+        source = (row["note"] or "").split("source=", 1)[1].split()[0] if row and "source=" in (row["note"] or "") else None
+        if not source or source in lineage:
+            return lineage
+        lineage.append(source)
+        current = source
+
+
+def change_authors(connection, policy_id, *, org_id):
+    """Everyone who drafted, edited, submitted or rebased this change, across its lineage."""
+    lineage = change_lineage(connection, policy_id, org_id=org_id)
+    marks = ",".join("?" for _ in lineage)
+    kinds = ",".join("?" for _ in AUTHORING_EVENTS)
+    authors = {row["actor"] for row in connection.execute(
+        f"SELECT actor FROM policy_change_events WHERE org_id = ? AND policy_id IN ({marks}) AND event_type IN ({kinds})",  # nosec B608  # placeholders only
+        (org_id, *lineage, *AUTHORING_EVENTS)).fetchall()}
+    authors |= {row["created_by"] for row in connection.execute(
+        f"SELECT created_by FROM policy_versions WHERE org_id = ? AND policy_id IN ({marks})", (org_id, *lineage)).fetchall()}  # nosec B608
+    return authors
+
+
+def end_rollouts(connection, policy_ids, actor, reason, *, org_id):
+    """End every rollout that stages one of these versions: a rollout applies only while its
+    version is pending or published (owner decision, 2026-11-02)."""
+    if not policy_ids:
+        return []
+    marks = ",".join("?" for _ in policy_ids)
+    ended = [row["rollout_id"] for row in connection.execute(
+        f"SELECT rollout_id FROM policy_rollouts WHERE org_id = ? AND status IN ('ACTIVE', 'PAUSED') AND policy_id IN ({marks})",  # nosec B608
+        (org_id, *policy_ids)).fetchall()]
+    for rollout_id in ended:
+        connection.execute("UPDATE policy_rollouts SET status = 'CANCELLED', updated_at = ? WHERE rollout_id = ? AND org_id = ?", (utc_now(), rollout_id, org_id))
+        connection.execute("INSERT INTO policy_integration_events (timestamp, actor, event_type, detail, org_id) VALUES (?, ?, ?, ?, ?)",
+                           (utc_now(), actor, "POLICY_ROLLOUT_ENDED", f"{rollout_id}: {reason}", org_id))
+    return ended
+
+
+def approve_policy(policy_id, actor, *, org_id, acknowledge_conflicts=False):
+    """Publish an approved policy and archive the version it was based on, as one compare-and-swap.
 
     Publishing *is* enforcement: main.evaluate_action() reads the agent's org's published policy
-    from here on every decision, so there is no in-process copy to update - and no way for one
-    org's approval to change what another org's agents are evaluated against."""
+    from here on every decision. Refused (ApprovalRefused) when:
+    - the approver drafted, edited, submitted or rebased this change (four-eyes);
+    - the version is no longer based on the published one (it would silently undo that version);
+    - its content is identical to the published version;
+    - a saved test fails;
+    - conflicts were found and the approver did not acknowledge them.
+    The base is archived only `WHERE status = 'PUBLISHED'` and this version published only
+    `WHERE status = 'PENDING_APPROVAL'`; each must change exactly one row, or nothing is kept. Two
+    approvals racing can therefore never both publish, on SQLite or PostgreSQL."""
     timestamp = utc_now()
+    version = get_policy_version(policy_id, org_id=org_id)
+    if version["status"] != "PENDING_APPROVAL":
+        raise ValueError("Only pending policies can be approved.")
+    tests = run_policy_tests(policy_id, org_id=org_id)
+    conflicts = detect_policy_conflicts(policy_id, org_id=org_id)["conflicts"]
     with connect() as connection:
-        row = connection.execute("SELECT * FROM policy_versions WHERE policy_id = ? AND org_id = ?", (policy_id, org_id)).fetchone()
-        if row is None:
-            raise KeyError("Policy version not found.")
-        if row["status"] != "PENDING_APPROVAL":
-            raise ValueError("Only pending policies can be approved.")
-        if row["created_by"] == actor:
-            raise ValueError("Four-eyes approval requires a different administrator.")
-        connection.execute("UPDATE policy_versions SET status = 'ARCHIVED' WHERE status = 'PUBLISHED' AND org_id = ?", (org_id,))
-        connection.execute("UPDATE policy_versions SET status = 'PUBLISHED', approved_by = ?, approved_at = ?, published_at = ? WHERE policy_id = ? AND org_id = ?", (actor, timestamp, timestamp, policy_id, org_id))
+        if actor in change_authors(connection, policy_id, org_id=org_id):
+            raise ApprovalRefused("four_eyes", "Four-eyes approval requires an administrator who did not draft, edit, submit or rebase this change.")
+        published = connection.execute("SELECT * FROM policy_versions WHERE org_id = ? AND status = 'PUBLISHED' ORDER BY version_number DESC LIMIT 1",
+                                       (org_id,)).fetchone()
+        if published is None or version["supersedes_policy_id"] != published["policy_id"]:
+            raise ApprovalRefused("stale", "This version is based on an older policy: approving it would undo changes published since. Rebase it first.")
+        if policy_content(version) == policy_content(serialize_policy(published)):
+            raise ApprovalRefused("identical", "This version is identical to the published one; there is nothing to approve.")
+        if tests["total"] and not tests["passed"]:
+            failed = sum(1 for item in tests["results"] if not item["passed"])
+            raise ApprovalRefused("tests_failing", f"{failed} of {tests['total']} saved tests fail. Fix the draft or the tests before approving.")
+        if conflicts and not acknowledge_conflicts:
+            raise ApprovalRefused("conflicts_unacknowledged", f"{len(conflicts)} conflict finding(s) must be acknowledged before approval.")
+        archived = connection.execute("UPDATE policy_versions SET status = 'ARCHIVED' WHERE policy_id = ? AND org_id = ? AND status = 'PUBLISHED'",
+                                      (published["policy_id"], org_id)).rowcount
+        if archived != 1:
+            raise ApprovalRefused("stale", "The published policy changed while this was being approved. Reload the review.")
+        published_now = connection.execute(
+            "UPDATE policy_versions SET status = 'PUBLISHED', approved_by = ?, approved_at = ?, published_at = ? "
+            "WHERE policy_id = ? AND org_id = ? AND status = 'PENDING_APPROVAL'",
+            (actor, timestamp, timestamp, policy_id, org_id)).rowcount
+        if published_now != 1:
+            raise ApprovalRefused("changed", "This version changed while it was being approved. Reload the review.")
+        if conflicts:
+            add_policy_event(connection, policy_id, actor, "CONFLICTS_ACKNOWLEDGED",
+                             "; ".join(f"{item['code']} on {item['action']}" for item in conflicts), org_id=org_id)
         add_policy_event(connection, policy_id, actor, "APPROVED_AND_PUBLISHED", "Approved policy became the active enforcement version.", org_id=org_id)
+        end_rollouts(connection, [published["policy_id"]], actor, "the version it staged was archived", org_id=org_id)
     return get_policy_version(policy_id, org_id=org_id)
 
 
 def reject_policy(policy_id, actor, note, *, org_id):
-    """Reject a pending policy without affecting enforcement."""
+    """Reject a pending policy without affecting enforcement. A reason is required, and any
+    rollout staging it ends."""
+    if len((note or "").strip()) < 3:
+        raise ValueError("Give the reason for rejecting this change; the author will see it.")
     with connect() as connection:
         row = connection.execute("SELECT status FROM policy_versions WHERE policy_id = ? AND org_id = ?", (policy_id, org_id)).fetchone()
         if row is None:
             raise KeyError("Policy version not found.")
         if row["status"] != "PENDING_APPROVAL":
             raise ValueError("Only pending policies can be rejected.")
-        connection.execute("UPDATE policy_versions SET status = 'REJECTED' WHERE policy_id = ? AND org_id = ?", (policy_id, org_id))
-        add_policy_event(connection, policy_id, actor, "REJECTED", note.strip() or "Policy change rejected.", org_id=org_id)
+        connection.execute("UPDATE policy_versions SET status = 'REJECTED' WHERE policy_id = ? AND org_id = ? AND status = 'PENDING_APPROVAL'", (policy_id, org_id))
+        add_policy_event(connection, policy_id, actor, "REJECTED", note.strip(), org_id=org_id)
+        end_rollouts(connection, [policy_id], actor, "the version it staged was rejected", org_id=org_id)
     return get_policy_version(policy_id, org_id=org_id)
 
 
@@ -630,6 +755,21 @@ def _upgrade_legacy_policy_tables():
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN org_id TEXT NOT NULL DEFAULT 'org_default'")
 
 
+def repair_duplicate_published(connection):
+    """Before the one-published-per-org index exists: keep each org's highest published version,
+    archive any other, and record why. Enforcement already used the highest one."""
+    rows = connection.execute("SELECT org_id, policy_id, version_number FROM policy_versions WHERE status = 'PUBLISHED' "
+                              "/* every org_id: install-wide integrity repair */ ORDER BY org_id, version_number DESC").fetchall()
+    kept = set()
+    for row in rows:
+        if row["org_id"] not in kept:
+            kept.add(row["org_id"])
+            continue
+        connection.execute("UPDATE policy_versions SET status = 'ARCHIVED' WHERE policy_id = ? AND org_id = ?", (row["policy_id"], row["org_id"]))
+        add_policy_event(connection, row["policy_id"], "system", "ARCHIVED_DUPLICATE_PUBLISHED",
+                         "A newer version was also published; only one published version may exist.", org_id=row["org_id"])
+
+
 def initialize_policy_control(
     permissions,
     risk_weights,
@@ -688,6 +828,12 @@ def initialize_policy_control(
             )
             """
         )
+
+        if sqlite3.backend_name() == "sqlite":  # PostgreSQL: migration 20261102_39
+            repair_duplicate_published(connection)
+            # At most one PUBLISHED version per org: the database refuses a second one outright.
+            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_policy_versions_one_published "
+                               "ON policy_versions (org_id) WHERE status = 'PUBLISHED' /* one per org_id */")
 
         connection.execute(
             """CREATE TABLE IF NOT EXISTS policy_test_cases (

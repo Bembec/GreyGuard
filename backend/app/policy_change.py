@@ -1,6 +1,7 @@
 """Safe change management for policy versions (P7.5 item 7, design approved 2026-11-02).
 
 Step 1: the before/after diff, and comparing any two versions of one organization.
+Step 2: the checks shown before approval, and rebase (a three-way merge onto the published version).
 
 - **Reads only, one org.** Every version is read under the caller's org; another org's version is
   the same KeyError (404) as a missing one.
@@ -14,7 +15,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .policy_control import get_policy_version, get_published_policy
+from . import policy_control
+from .policy_control import connect, get_policy_version, get_published_policy, policy_content
 
 THRESHOLDS = {
     "max_blocked_attempts": "Blocked attempts before an agent is suspended",
@@ -121,7 +123,43 @@ def compare(from_id: str, to_id: str, *, org_id: str) -> dict[str, Any]:
     return {"from": _label(before), "to": _label(after), **diff(before, after)}
 
 
-def review(policy_id: str, *, org_id: str) -> dict[str, Any]:
+def checks(version: dict[str, Any], published: dict[str, Any] | None, stale: bool, identical: bool, *,
+           org_id: str, viewer: dict[str, Any] | None, viewer_actor: str | None) -> dict[str, Any]:
+    """What stands between this version and publication, and what this viewer may do about it."""
+    tests = policy_control.run_policy_tests(version["policy_id"], org_id=org_id)
+    conflicts = policy_control.detect_policy_conflicts(version["policy_id"], org_id=org_id)["conflicts"]
+    failed = [item["name"] for item in tests["results"] if not item["passed"]]
+    pending = version["status"] == "PENDING_APPROVAL"
+    with connect() as connection:
+        authors = policy_control.change_authors(connection, version["policy_id"], org_id=org_id)
+    is_admin = bool(viewer) and viewer.get("role") == "PLATFORM_ADMIN"
+    reason = None
+    if not is_admin:
+        reason = "Only a Platform Administrator can approve policy changes."
+    elif not pending:
+        reason = "Only a version waiting for approval can be approved."
+    elif viewer_actor in authors:
+        reason = "You drafted, edited, submitted or rebased this change; another Platform Administrator must approve it."
+    elif stale:
+        reason = "It is based on an older version: rebase it first."
+    elif identical:
+        reason = "It is identical to the published version."
+    elif failed:
+        reason = f"{len(failed)} saved test(s) fail."
+    return {
+        "base_is_published": not stale,
+        "identical": identical,
+        "tests": {"total": tests["total"], "failed": failed,
+                  "state": "none" if not tests["total"] else "failing" if failed else "passing"},
+        "conflicts": conflicts,
+        "can_approve": reason is None,
+        "approve_unavailable_reason": reason,
+        "can_rebase": is_admin and stale and version["status"] in ("DRAFT", "PENDING_APPROVAL"),
+        "can_reject": is_admin and pending,
+    }
+
+
+def review(policy_id: str, *, org_id: str, viewer: dict[str, Any] | None = None, viewer_actor: str | None = None) -> dict[str, Any]:
     """A version against what is enforced now, and whether it is still based on that."""
     version = get_policy_version(policy_id, org_id=org_id)
     if version is None:
@@ -130,7 +168,10 @@ def review(policy_id: str, *, org_id: str) -> dict[str, Any]:
     base_id = version["supersedes_policy_id"]
     base = get_policy_version(base_id, org_id=org_id) if base_id else None
     stale = version["status"] in ("DRAFT", "PENDING_APPROVAL") and published is not None and base_id != published["policy_id"]
+    changes = (diff(published, version) if published else {"rules": [], "thresholds": [], "unchanged_rules": 0,
+                                                            "identical": False, "summary": "No published version to compare with."})
     return {
+        "checks": checks(version, published, stale, changes["identical"], org_id=org_id, viewer=viewer, viewer_actor=viewer_actor),
         "version": _label(version),
         "published": _label(published) if published else None,
         "base": _label(base) if base else None,
@@ -139,6 +180,86 @@ def review(policy_id: str, *, org_id: str) -> dict[str, Any]:
         "stale_note": (f"This draft was based on version {base['version_number'] if base else '?'}, but version "
                        f"{published['version_number']} has been published since. Approving it as it is would undo that version's "
                        "changes.") if stale else None,
-        **(diff(published, version) if published else {"rules": [], "thresholds": [], "unchanged_rules": 0,
-                                                        "identical": False, "summary": "No published version to compare with."}),
+        **changes,
     }
+
+
+# --- Rebase (step 2) -------------------------------------------------------------------------------
+
+
+class RebaseConflict(ValueError):
+    """Both this draft and the published version changed the same item differently."""
+
+    def __init__(self, conflicts: list[dict[str, Any]]):
+        super().__init__(f"{len(conflicts)} item(s) were changed both here and in the published version. Choose which to keep.")
+        self.conflicts = conflicts
+
+
+def _items(version: dict[str, Any]) -> dict[str, Any]:
+    """Each tool (decision and weight together) and each threshold, as one comparable value."""
+    items: dict[str, Any] = {f"tool:{action}": (decision, version["risk_weights"].get(action))
+                             for action, decision in version["permissions"].items()}
+    items.update({f"threshold:{name}": version[name] for name in THRESHOLDS})
+    return items
+
+
+def three_way(base: dict[str, Any], draft: dict[str, Any], current: dict[str, Any],
+              resolutions: dict[str, str] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Apply this draft's own changes (draft vs its base) on top of the current version. An item both
+    sides changed differently is a conflict unless `resolutions` says which side to keep."""
+    resolutions = resolutions or {}
+    b, d, c = _items(base), _items(draft), _items(current)
+    merged, conflicts = {}, []
+    for key in sorted(set(b) | set(d) | set(c)):
+        before, mine, theirs = b.get(key), d.get(key), c.get(key)
+        if mine == before:
+            chosen = theirs
+        elif theirs == before or mine == theirs:
+            chosen = mine
+        elif resolutions.get(key) in ("draft", "published"):
+            chosen = mine if resolutions[key] == "draft" else theirs
+        else:
+            conflicts.append({"item": key, "base": before, "draft": mine, "published": theirs})
+            continue
+        merged[key] = chosen
+    content = {"permissions": {}, "risk_weights": {}}
+    for key, value in merged.items():
+        kind, name = key.split(":", 1)
+        if kind == "threshold":
+            content[name] = value
+        elif value is not None:
+            content["permissions"][name], content["risk_weights"][name] = value
+    return content, conflicts
+
+
+def rebase(policy_id: str, actor: str, resolutions: dict[str, str] | None = None, *, org_id: str) -> dict[str, Any]:
+    """A new draft with this version's own changes on top of the published version. The old version
+    becomes SUPERSEDED. Nothing is overwritten silently: a conflict is returned, not resolved."""
+    version = get_policy_version(policy_id, org_id=org_id)
+    if version["status"] not in ("DRAFT", "PENDING_APPROVAL"):
+        raise ValueError("Only a draft or a version waiting for approval can be rebased.")
+    published = get_published_policy(org_id=org_id)
+    if published is None or version["supersedes_policy_id"] == published["policy_id"]:
+        raise ValueError("This version is already based on the published one.")
+    base = get_policy_version(version["supersedes_policy_id"], org_id=org_id)
+    content, conflicts = three_way(base, version, published, resolutions)
+    if conflicts:
+        raise RebaseConflict(conflicts)
+    for name in THRESHOLDS:
+        content.setdefault(name, published[name])
+    if content == policy_content(published):
+        raise ValueError("After rebasing nothing would change: the published version already contains this change.")
+    summary = f"{version['change_summary']} (rebased onto version {published['version_number']})"
+    rebased = policy_control.create_policy_draft(content["permissions"], content["risk_weights"], content["max_blocked_attempts"],
+                                                 content["max_risk_score"], summary, actor, org_id=org_id)
+    with connect() as connection:
+        policy_control.add_policy_event(connection, rebased["policy_id"], actor, "REBASED",
+                                        f"source={policy_id} Rebased from version {version['version_number']} onto version {published['version_number']}.",
+                                        org_id=org_id)
+        policy_control.carry_tests_forward(connection, policy_id, rebased["policy_id"], org_id=org_id)
+        connection.execute("UPDATE policy_versions SET status = 'SUPERSEDED' WHERE policy_id = ? AND org_id = ? AND status IN ('DRAFT', 'PENDING_APPROVAL')",
+                           (policy_id, org_id))
+        policy_control.add_policy_event(connection, policy_id, actor, "SUPERSEDED",
+                                        f"Replaced by version {rebased['version_number']}, rebased onto version {published['version_number']}.", org_id=org_id)
+        policy_control.end_rollouts(connection, [policy_id], actor, "the version it staged was superseded by a rebase", org_id=org_id)
+    return get_policy_version(rebased["policy_id"], org_id=org_id)

@@ -201,5 +201,8 @@ def effective_rollout_policy(agent_name, *, org_id):
     bucket = int(hashlib.sha256(agent_name.encode()).hexdigest()[:8], 16) % 100
     if agent_name not in allowlist and bucket >= row["percentage"]:
         return None
-    return get_policy_version(row["policy_id"], org_id=org_id)
+    staged = get_policy_version(row["policy_id"], org_id=org_id)
+    # A rollout applies only while its version is pending or published (owner decision,
+    # 2026-11-02): a rejected, archived or superseded version never decides again.
+    return staged if staged["status"] in {"PENDING_APPROVAL", "PUBLISHED"} else None
 

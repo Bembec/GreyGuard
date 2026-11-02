@@ -392,6 +392,13 @@ def required_permission(method: str, path: str) -> str:
         return "read"
     if path.startswith("/incidents/") and path.endswith("/actions"):
         return "incident:manage"
+    # P7.5 safe change management: explicit, not a fall-through. Simulating a policy and running
+    # its saved tests change nothing (any read role); every other policy write is admin:manage
+    # (owner decision, 2026-11-02: drafting is for Platform Admins for now).
+    if path.startswith("/policy-versions/") and (path.endswith("/simulate") or path.endswith("/tests/run")):
+        return "read"
+    if path.startswith("/policy-versions"):
+        return "admin:manage"
     if path.startswith("/alerts") or path.startswith("/notifications"):
         return "incident:manage"
     if path.startswith("/tool-requests/") and path.endswith("/decision"):

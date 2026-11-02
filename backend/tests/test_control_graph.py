@@ -60,7 +60,8 @@ def publish(permissions_change, org_id=organizations.DEFAULT_ORG_ID):
         {**current["permissions"], **permissions_change}, current["risk_weights"], current["max_blocked_attempts"],
         current["max_risk_score"], "test change", "author", org_id=org_id)
     policy_control.submit_policy(draft["policy_id"], "author", org_id=org_id)
-    return policy_control.approve_policy(draft["policy_id"], "reviewer", org_id=org_id)
+    # The policy may carry conflict findings; this helper publishes, so it acknowledges them (P7.5 item 7).
+    return policy_control.approve_policy(draft["policy_id"], "reviewer", org_id=org_id, acknowledge_conflicts=True)
 
 
 def edge_for(result, request_id, kind="decided_by"):

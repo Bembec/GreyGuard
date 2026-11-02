@@ -27,7 +27,7 @@ def draft(change=None, weights=None, org_id=OURS, author="author@greyguard.local
 
 def publish(version, org_id=OURS):
     policy_control.submit_policy(version["policy_id"], version["created_by"], org_id=org_id)
-    return policy_control.approve_policy(version["policy_id"], "approver@greyguard.local", org_id=org_id)
+    return policy_control.approve_policy(version["policy_id"], "approver@greyguard.local", org_id=org_id, acknowledge_conflicts=True)
 
 
 def get(token, path):
