@@ -271,7 +271,7 @@
       "professional_review": null,
       "owner": "Project owner",
       "decided_on": "2026-10-15",
-      "evidence": "docs/roadmap/p6-decision-package.md (T3)",
+      "evidence": "docs/roadmap/archive/p6-decision-package.md (T3)",
       "remediation": "Record the decision in config/decisions.json (CO-03): set value, status \"decided\", decided_on and evidence."
     },
     {
@@ -447,7 +447,7 @@
       "professional_review": null,
       "owner": "Project owner",
       "decided_on": "2026-10-15",
-      "evidence": "docs/roadmap/p6-decision-package.md (T3)",
+      "evidence": "docs/roadmap/archive/p6-decision-package.md (T3)",
       "remediation": "Record the decision in config/decisions.json (LEG-06): set value, status \"decided\", decided_on and evidence."
     },
     {

@@ -1,6 +1,6 @@
 """The Control Graph: one agent's relationships, built from existing records (P7.5 item 4).
 
-Design: docs/roadmap/p7.5-control-graph-design.md, approved by the owner on 2026-10-16.
+Design: docs/roadmap/archive/p7.5-control-graph-design.md, approved by the owner on 2026-10-16.
 
 Rules this module keeps:
 - **Tenant scope by construction.** The route checks the agent belongs to the caller's org first;

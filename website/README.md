@@ -1,7 +1,7 @@
 # GreyGuard public website (P7)
 
 The public commercial site is a separate product from the administrator console. It will be built
-and deployed separately (decision W2 in [`docs/roadmap/p7-decision-package.md`](../docs/roadmap/p7-decision-package.md)),
+and deployed separately (decision W2 in [`docs/roadmap/archive/p7-decision-package.md`](../docs/roadmap/archive/p7-decision-package.md)),
 and imports nothing from `frontend/` or `backend/`. Only its content lives here today. The site
 build arrives in P7.1.
 

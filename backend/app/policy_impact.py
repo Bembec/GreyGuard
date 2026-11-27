@@ -1,6 +1,6 @@
 """Impact preview for a policy version (P7.5 item 7, step 3).
 
-Design: docs/roadmap/p7.5-safe-change-design.md, section 3 and the review's should-fix list,
+Design: docs/roadmap/archive/p7.5-safe-change-design.md, section 3 and the review's should-fix list,
 approved by the owner on 2026-11-02. What publishing this version would change, counted from
 existing records.
 

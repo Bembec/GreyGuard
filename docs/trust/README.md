@@ -1,6 +1,6 @@
 # GreyGuard Trust Center (source content)
 
-**Status: internal source content, not published.** These pages are the reviewed source for a future public Trust Center. Publication waits for the separate public site (P7) and claim governance (P8), per P6 decision T2 in [`../roadmap/p6-decision-package.md`](../roadmap/p6-decision-package.md). Nothing here is a legal conclusion, a certification or a contractual commitment.
+**Status: internal source content, not published.** These pages are the reviewed source for a future public Trust Center. Publication waits for the separate public site (P7) and claim governance (P8), per P6 decision T2 in [`../roadmap/archive/p6-decision-package.md`](../roadmap/archive/p6-decision-package.md). Nothing here is a legal conclusion, a certification or a contractual commitment.
 
 ## Rules for this content
 

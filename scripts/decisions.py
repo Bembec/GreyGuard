@@ -7,7 +7,7 @@ secrets stay in environment variables, and this script reports only whether they
 their values.
 
     python scripts/decisions.py check                        # validate the registry
-    python scripts/decisions.py render                       # rewrite docs/roadmap/FOUNDER_DECISIONS_REQUIRED.md
+    python scripts/decisions.py render                       # rewrite docs/roadmap/archive/FOUNDER_DECISIONS_REQUIRED.md
     python scripts/decisions.py readiness --target preview   # report; never fails
     python scripts/decisions.py readiness --target production [--json]
 
@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "config" / "decisions.json"
 BRAND_MANIFEST = ROOT / "config" / "brand-assets.json"
 CLAIMS = ROOT / "website" / "content" / "claims.json"
-FOUNDER_DOC = ROOT / "docs" / "roadmap" / "FOUNDER_DECISIONS_REQUIRED.md"
+FOUNDER_DOC = ROOT / "docs" / "roadmap" / "archive" / "FOUNDER_DECISIONS_REQUIRED.md"
 
 BLOCKING = "BLOCKING_FOR_PRODUCTION"
 REQUIRED = "REQUIRED_BEFORE_PUBLIC_LAUNCH"

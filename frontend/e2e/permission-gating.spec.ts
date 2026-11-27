@@ -4,7 +4,7 @@ import { expect, test } from "./fixtures"
 // role, not just that pages don't crash (every-page.spec.ts already covers that, always as
 // PLATFORM_ADMIN). Creates a real AUDITOR administrator via the bootstrap PLATFORM_ADMIN
 // session, signs in as that AUDITOR, and checks mutation controls on the pages found to have
-// been completely unguarded before this phase (see docs/roadmap/addendum-reconciliation.md).
+// been completely unguarded before this phase (see docs/roadmap/archive/addendum-reconciliation.md).
 
 const AUDITOR_EMAIL = "e2e-auditor@example.com"
 const AUDITOR_PASSWORD = "AuditorOnlyReadAccess!2026"

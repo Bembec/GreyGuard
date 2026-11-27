@@ -398,7 +398,7 @@ Frontend `npm run check` is clean: lint, 118 unit tests including 3 new restrict
 
 ## P4 — Buyer validation, packaging and pricing
 
-**Status: provisional decisions recorded.** Every decision is evidence-driven: it stands until interviews, the cost model or operating data contradict it. The full record is in `docs/roadmap/p4-decision-package.md`.
+**Status: provisional decisions recorded.** Every decision is evidence-driven: it stands until interviews, the cost model or operating data contradict it. The full record is in `docs/roadmap/archive/p4-decision-package.md`.
 
 - **Approved (provisional):** D1 (buyer), D2 (90-day paid pilot, Enterprise TRIAL, hosted), D4 (SSO in every edition), D5 (working edition labels), D7 (annual subscription banded by governed agents, no figures), D8 (no self-serve trial), D11 (proceed to P5).
 - **D9:** hosted-first as the working direction, subject to verified cost, capacity, backup, recovery and support readiness. Customer-hosted gateways stay pilot-only until packaged.
@@ -555,7 +555,7 @@ Remaining before publication: the owner's claim approvals, W4 (domain and host),
   - PWA icons at 192 and 512 px plus maskable;
   - a 1200 × 630 social preview, a document logo and a splash.
   
-  12 slots are provisional, using the existing logo unchanged and resized only. 4 are missing and render their fallback. `scripts/brand_assets.py sync` generates the console's typed map and CSS variables and [`docs/brand/ASSET_MANIFEST.md`](../brand/ASSET_MANIFEST.md). `npm run brand` in `website/` derives the site's copies. Components ask for a slot, never a file, so a final master replaces a provisional one by dropping the file at the slot's path and updating its status. The provisional state is internal and never shown to visitors.
+  12 slots are provisional, using the existing logo unchanged and resized only. 4 are missing and render their fallback. `scripts/brand_assets.py sync` generates the console's typed map and CSS variables and [`docs/brand/ASSET_MANIFEST.md`](../../brand/ASSET_MANIFEST.md). `npm run brand` in `website/` derives the site's copies. Components ask for a slot, never a file, so a final master replaces a provisional one by dropping the file at the slot's path and updating its status. The provisional state is internal and never shown to visitors.
 - **Website slots:** BrandMark, BrandLockup, PublicContact, DemoRequestDestination, PlanDisplay, SupportInformation, LegalDocument, LegalDocumentLink and TrustClaim, all reading the registry. Safe states:
   - plans show "Contact sales";
   - every demo button leads to `/request-demo/`, which explains that requests open soon and collects nothing, so nothing is silently discarded;
@@ -677,7 +677,7 @@ Nothing was pushed, published or deployed.
   - Every older stylesheet now ends with a "Design v2" block that hides decorative layers and flattens surfaces.
   - Dropdowns, inputs, the offline notice and the incident drawer were normalised.
   - Settings shows configuration as facts rather than KPIs.
-  - The rules are recorded in [`docs/design-system.md`](../design-system.md), which replaces the "Sentinel Vault" direction.
+  - The rules are recorded in [`docs/design-system.md`](../../design-system.md), which replaces the "Sentinel Vault" direction.
 - **Gap matrix.** This covers the visual-consistency finding and part of v3 item 10. Visual-regression tests, performance budgets and the light theme remain.
 
 **Verification run:**
@@ -743,7 +743,7 @@ Nothing was pushed, published or deployed. Next in v3's order: the rest of the u
 
 No backend change. Nothing was pushed, published or deployed.
 
-**P7.5 batch 4d: time range and saved views, 2026-10-16.** Built to the design approved that day (`docs/roadmap/p7.5-time-range-saved-views-design.md`, decisions recorded in `7be46c5`).
+**P7.5 batch 4d: time range and saved views, 2026-10-16.** Built to the design approved that day (`docs/roadmap/archive/p7.5-time-range-saved-views-design.md`, decisions recorded in `7be46c5`).
 
 - **4d-1, server-side ranges (`3896adc`).**
   - `since`/`until` on `/tool-requests`, `/audit-events` and `/alerts`; `since` on `/live-events`, for its initial history only.
@@ -779,7 +779,7 @@ Nothing was pushed, published or deployed.
 
 **Test-only rate-limit override for the browser suite (`1e542fc`), owner decision 2026-10-16.** Production keeps GENERAL at 300 requests a minute. The throwaway e2e backend raises only GENERAL (3000) and AGENT_ACTION (1200), and only with `GREYGUARD_ENV=test` plus an exact sentinel. Anything else refuses to start. Override-seeded rows are marked, and production refuses a database holding one. Sign-in limits are never raised. A Playwright auto-fixture clears the e2e database's rate-limit counters before each test. Details: `docs/testing/e2e-rate-limits.md`.
 
-**Control Graph backend (`eabf0e1`, `7dddeb5`).** Exact, append-only decision records for every new tool request, plus the read-only graph and impact-preview endpoints, built to the owner's three decisions. The frontend is next. One design point is not built yet: the 15-second response cache, tracked as **DEV-001** with follow-up FU-CG-01 in `docs/roadmap/deviations.md`.
+**Control Graph backend (`eabf0e1`, `7dddeb5`).** Exact, append-only decision records for every new tool request, plus the read-only graph and impact-preview endpoints, built to the owner's three decisions. The frontend is next. One design point is not built yet: the 15-second response cache, tracked as **DEV-001** with follow-up FU-CG-01 in `docs/roadmap/archive/deviations.md`.
 
 **Verification run:**
 - **Backend:** full suite, run in two halves: 463 + 364 = 827 passed.
@@ -810,7 +810,7 @@ Nothing was pushed, published or deployed.
 
 The Control Graph is complete apart from DEV-001, the 15-second cache (FU-CG-01). Nothing was pushed, published or deployed.
 
-**FU-CG-01, the Control Graph's 15-second cache (`d3104e5`).** DEV-001 is closed, with the evidence in `docs/roadmap/deviations.md`: full backend suite 850 passed; 23 cache tests and 26 graph tests passed on SQLite and PostgreSQL; 10 of 11 mutations caught (the survivor is a redundant stamp); frontend check passed; Playwright 74 passed, 0 flaky. One real stale-data gap was found and fixed while building it: a retention change was not in the key. Nothing was pushed, published or deployed.
+**FU-CG-01, the Control Graph's 15-second cache (`d3104e5`).** DEV-001 is closed, with the evidence in `docs/roadmap/archive/deviations.md`: full backend suite 850 passed; 23 cache tests and 26 graph tests passed on SQLite and PostgreSQL; 10 of 11 mutations caught (the survivor is a redundant stamp); frontend check passed; Playwright 74 passed, 0 flaky. One real stale-data gap was found and fixed while building it: a retention change was not in the key. Nothing was pushed, published or deployed.
 
 **P7.5 items 5 and 6, step 1: decision explainability (`d6cbc2f`), 2026-10-16.** The design (`p7.5-investigation-workspace-design.md`) was approved with all five recommendations.
 - **Explanation endpoint and card:** `/request-investigations/{id}/explanation`, shown on the request page. Fixed reasons per rule type and outcome, built from the exact decision record; inferred where no record exists; no confidence score.
