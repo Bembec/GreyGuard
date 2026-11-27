@@ -592,7 +592,7 @@ The owner follows P7.5 here. The table is updated with every batch; the detailed
 | 4. Control Graph | ✅ Done, including the 15-second cache (DEV-001 closed) | `p7.5-control-graph-design.md`; `eabf0e1`, `6e381db`, `d3104e5` |
 | 5. Investigation workspace | ✅ Done: workspace, containment, incident package and response targets (SLA, no defaults) | `p7.5-investigation-workspace-design.md` |
 | 6. Decision explainability | ✅ Explanation card done (`d6cbc2f`); it is also reused in the workspace | same design |
-| 7. Safe change management | 🔨 **In progress**: design approved and reviewed; step 1 (diff and compare), step 2 (base check, safe publishing, rebase), step 3 (impact preview) and step 4 (fingerprints, append-only history, export) done; next step 5, the history page and rollback information | `p7.5-safe-change-design.md`; `dc0aa2a`, `c95c573`, `5da43e0`, `b8bf900` |
+| 7. Safe change management | ✅ **Done**: design approved and reviewed; step 1 (diff and compare), step 2 (base check, safe publishing, rebase), step 3 (impact preview), step 4 (fingerprints, append-only history, export) and step 5 (history page and rollback information) | `p7.5-safe-change-design.md`; `dc0aa2a`, `c95c573`, `5da43e0`, `b8bf900`, step 5 below |
 | 8. Unified action inbox | Not started | |
 | 9. Help and explanation | Not started | |
 | 10. Design quality | Partly done: console design v2 `52c0d93`. **Next after 5 and 6:** visual-regression tests and performance budgets (owner's order) | |
@@ -1085,6 +1085,20 @@ Nothing was pushed, published or deployed.
 - **Screenshots** at 1440 and 390 px: the fingerprint hash broke mid-string on a phone, fixed. Noted for step 5: on an already-published version the checks list shows "Identical to the published version" as a failure (step 2 behaviour); checks will show only for drafts and pending versions.
 
 Nothing was pushed, published or deployed.
+
+**P7.5 item 7, step 5: version history and rollback information, 2026-11-27.** Item 7 is complete.
+- **Rollback rules.** A rollback draft can only return to a version that was enforced before (ARCHIVED). Rejected, superseded and never-submitted versions never decided anything, so they are refused, and so is an archived version whose rules equal the published ones ("nothing to roll back"). The route answers 400 with the reason. The draft records a chained `ROLLBACK_OF` event naming its source; it is approved like any change.
+- **Change review.** The review now says whether checks apply (`checks_apply`: only DRAFT and PENDING_APPROVAL). A published or archived version shows its status instead of a checks list, which fixes the red "Identical to the published version" noted in step 4. A rollback draft shows "This is a rollback to version N" above the diff, which lists exactly what it reverts. Before approval, "if this goes wrong" names the version enforced now and links to the history.
+- **History page** at `/policies/history` (`GET /policy-versions/timeline`, any read role, org-scoped): the hash-chain status (a loud warning if it does not verify), every version newest first with author, approver, fingerprint and its label, what it was based on or rolled back to, compare any two, and "Roll back to this" only where the server allows it and only for Platform Admins. The governance panel links to it, and its rollback button now opens the new draft's review.
+
+**Verification run:**
+- **Backend:** 1044 passed (578 + 466, in two halves).
+- **New tests:** `test_policy_history.py`, 10 tests: rollback only to an archived, different version; the route's 400; the review of a rollback (source, what it reverts, what to return to); no checks or rollback information on closed versions; the timeline order, labels, rollback offers and chain; another org's versions never listed and never rolled back to (404); an auditor reads the timeline, gets 403 on rollback and changes nothing; no session gets 401.
+- **Mutation checks:** 10 of 11 caught. The survivor drops the org filter on the `ROLLBACK_OF` lookup in the timeline: equivalent, because policy ids are globally unique, so another org's events cannot match; the filter stays as defence in depth. The first run also let "archived but identical" through; a test was added and now catches it.
+- **PostgreSQL:** no migration in this step. Per test on a fresh database: history, safe publishing and policy change, 47 run, 46 passed and 1 skipped (SQLite-only by design); the history tests run again after the added test, 10 of 10.
+- **Frontend:** 279 unit tests (new: `policyHistory.test.tsx`, and three more in `policyChange.test.tsx`), type check, lint and build passed.
+- **Playwright:** 81 passed, 0 flaky. New `policy-history.spec.ts`: publish a change with a second administrator, open the history, roll back to the archived version, see what the rollback reverts and what to return to, a published version shows its status not checks, and the draft is rejected at the end so no draft is left.
+- **Screenshots** at 1440 and 390 px: on a phone the history rows picked up the change table's "Before:" and "After:" cell labels; fixed, then the history test and the frontend check were run again (279 unit tests, build).
 
 ---
 
