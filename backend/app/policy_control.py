@@ -656,13 +656,39 @@ def reject_policy(policy_id, actor, note, *, org_id):
 
 
 def create_rollback_draft(policy_id, actor, *, org_id):
-    """Clone a historical policy into a new auditable draft."""
+    """A new draft with an earlier version's rules, approved like any change (P7.5 item 7, step 5).
+
+    Only a version that was once enforced (ARCHIVED) can be rolled back to: a rejected, superseded or
+    never-submitted version never decided anything. Its source is recorded (ROLLBACK_OF), so the
+    change review can say exactly what approving it would revert."""
     source = get_policy_version(policy_id, org_id=org_id)
-    return create_policy_draft(
+    if source["status"] != "ARCHIVED":
+        raise ValueError("Only a version that was published before (now archived) can be rolled back to.")
+    published = get_published_policy(org_id=org_id)
+    if published is not None and policy_content(source) == policy_content(published):
+        raise ValueError(f"Version {source['version_number']} enforces the same rules as the published version: there is nothing to roll back.")
+    draft = create_policy_draft(
         source["permissions"], source["risk_weights"],
         source["max_blocked_attempts"], source["max_risk_score"],
         f"Rollback to version {source['version_number']}", actor, org_id=org_id,
     )
+    with connect() as connection:
+        add_policy_event(connection, draft["policy_id"], actor, "ROLLBACK_OF",
+                         f"source={policy_id} Rolls back to the rules of version {source['version_number']}.", org_id=org_id)
+    return draft
+
+
+def rollback_source(policy_id, *, org_id):
+    """The version a rollback draft returns to, or None."""
+    with connect() as connection:
+        row = connection.execute("SELECT note FROM policy_change_events WHERE policy_id = ? AND org_id = ? AND event_type = 'ROLLBACK_OF' "
+                                 "ORDER BY event_id LIMIT 1", (policy_id, org_id)).fetchone()
+    if row is None or not (row["note"] or "").startswith("source="):
+        return None
+    try:
+        return get_policy_version(row["note"].split()[0][len("source="):], org_id=org_id)
+    except KeyError:
+        return None
 
 
 def explain_decision(decision):

@@ -57,6 +57,9 @@ function getPageInformation(pathname: string) {
   if (pathname.startsWith("/requests/")) {
     return { label: "Request Investigation", path: "/requests", trail: [...trail, "Tool Requests"] }
   }
+  if (pathname === "/policies/history") {
+    return { label: "Policy History", path: "/policies", trail: [...trail, "Policies"] }
+  }
   if (pathname.startsWith("/policies/changes/")) {
     return { label: "Policy Change Review", path: "/policies", trail: [...trail, "Policies"] }
   }

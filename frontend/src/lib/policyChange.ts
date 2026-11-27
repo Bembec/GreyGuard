@@ -77,6 +77,12 @@ export type Review = Diff & {
   against: "published"
   base_is_published: boolean
   stale_note: string | null
+  /** Checks gate publication, so they apply only while the change is open (DRAFT or PENDING_APPROVAL). */
+  checks_apply: boolean
+  /** The version a rollback draft returns to. */
+  rollback_of: VersionLabel | null
+  /** Rollback information shown before approval: the version to return to if this change goes wrong. */
+  if_this_goes_wrong: { policy_id: string; version_number: number } | null
 }
 export type Comparison = Diff & { from: VersionLabel; to: VersionLabel }
 
@@ -181,4 +187,28 @@ export function requestsLink(action: string, since: string, until: string | null
   const query = new URLSearchParams({ q: action, since })
   if (until) query.set("until", until)
   return `/requests?${query.toString()}`
+}
+
+/* --- Version history (P7.5 item 7, step 5) ----------------------------------------------------- */
+
+export type TimelineVersion = VersionLabel & {
+  approved_at: string | null
+  rollback_of_version: number | null
+  base_version: number | null
+  can_roll_back_to: boolean
+}
+export type ChainStatus = { intact: boolean; events_checked: number; first_break_event_id: number | string | null; reason: string | null }
+export type Timeline = { versions: TimelineVersion[]; published_version: number | null; chain: ChainStatus }
+
+/** What a version is, in a few words, for the history list. */
+export function describeVersionOrigin(version: TimelineVersion): string {
+  if (version.rollback_of_version != null) return `Rollback to version ${version.rollback_of_version}`
+  if (version.base_version != null) return `Based on version ${version.base_version}`
+  return "First version"
+}
+
+/** The sentence under the history heading: is the change chain intact? */
+export function describeChain(chain: ChainStatus): string {
+  if (chain.intact) return `Change history verified: ${chain.events_checked.toLocaleString()} recorded event${chain.events_checked === 1 ? "" : "s"}, unbroken hash chain.`
+  return `Change history does not verify${chain.reason ? `: ${chain.reason}` : ""}. Treat this history as suspect and export the change records for investigation.`
 }

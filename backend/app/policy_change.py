@@ -171,8 +171,16 @@ def review(policy_id: str, *, org_id: str, viewer: dict[str, Any] | None = None,
     stale = version["status"] in ("DRAFT", "PENDING_APPROVAL") and published is not None and base_id != published["policy_id"]
     changes = (diff(published, version) if published else {"rules": [], "thresholds": [], "unchanged_rules": 0,
                                                             "identical": False, "summary": "No published version to compare with."})
+    source = policy_control.rollback_source(policy_id, org_id=org_id)
+    open_change = version["status"] in ("DRAFT", "PENDING_APPROVAL")
     return {
         "checks": checks(version, published, stale, changes["identical"], org_id=org_id, viewer=viewer, viewer_actor=viewer_actor),
+        # Checks gate publication, so they apply only to a change still open (step 5).
+        "checks_apply": open_change,
+        "rollback_of": _label(source) if source else None,
+        # Rollback information shown before approval: what to return to if this change goes wrong.
+        "if_this_goes_wrong": ({"policy_id": published["policy_id"], "version_number": published["version_number"]}
+                               if open_change and published else None),
         "version": _label(version),
         "published": _label(published) if published else None,
         "base": _label(base) if base else None,
@@ -316,3 +324,28 @@ def change_record(policy_id: str, *, org_id: str, viewer: dict[str, Any], viewer
     with connect() as connection:
         policy_control.add_policy_event(connection, policy_id, viewer_actor, "EXPORTED", f"Change record {record['manifest']['record']}", org_id=org_id)
     return record
+
+
+# --- Version history (step 5) ----------------------------------------------------------------------
+
+def timeline(*, org_id: str) -> dict[str, Any]:
+    """Every version of the org, newest first, with who and when, fingerprints, what each rollback
+    returns to, and the state of the change chain. Read-only."""
+    with connect() as connection:
+        rows = connection.execute("SELECT policy_id, note FROM policy_change_events WHERE org_id = ? AND event_type = 'ROLLBACK_OF'",
+                                  (org_id,)).fetchall()
+    rollbacks = {row["policy_id"]: (row["note"] or "").split()[0][len("source="):] for row in rows}
+    versions = policy_control.list_policy_versions(org_id=org_id)
+    numbers = {item["policy_id"]: item["version_number"] for item in versions}
+    published = next((item for item in versions if item["status"] == "PUBLISHED"), None)
+    items = []
+    for item in versions:
+        label = _label(item)
+        label["approved_at"] = item["approved_at"]
+        label["rollback_of_version"] = numbers.get(rollbacks.get(item["policy_id"]))
+        label["base_version"] = numbers.get(item["supersedes_policy_id"])
+        label["can_roll_back_to"] = (item["status"] == "ARCHIVED" and published is not None
+                                     and policy_control.policy_content(item) != policy_control.policy_content(published))
+        items.append(label)
+    return {"versions": items, "published_version": published["version_number"] if published else None,
+            "chain": policy_control.verify_policy_chain(org_id=org_id)}

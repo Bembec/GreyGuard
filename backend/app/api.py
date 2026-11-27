@@ -2355,6 +2355,8 @@ def rollback_policy_version(policy_id: str, x_admin_pin: str | None = Header(def
         return create_rollback_draft(policy_id, policy_actor(administrator), org_id=organizations.resolve_org_id(administrator))
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.get("/policy-versions")
@@ -2495,6 +2497,12 @@ def policy_version_impact(policy_id: str, since: str | None = Query(default=None
         return policy_impact.impact(policy_id, org_id=org_id, window=window)
     except KeyError as error:
         raise HTTPException(status_code=404, detail="Policy version not found.") from error
+
+
+@app.get("/policy-versions/timeline")
+def policy_version_timeline(x_admin_pin: str | None = Header(default=None)):
+    """Every policy version of the org with its evidence, and the chain status (P7.5 item 7, step 5). Any read role."""
+    return policy_change.timeline(org_id=organizations.resolve_org_id(require_admin(x_admin_pin)))
 
 
 @app.get("/policy-versions/integrity")

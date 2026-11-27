@@ -85,3 +85,25 @@
 .policy-change__fingerprint { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
 .policy-change__fingerprint code { white-space: nowrap; }
 .policy-change__fingerprint svg { color: #67e8f9; }
+/* Version history and rollback information (P7.5 item 7, step 5) */
+.policy-change__rollback-of { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0; padding: 0.8rem 1rem; border: 1px solid rgba(103, 232, 249, 0.35); border-radius: var(--gg-radius-sm); color: #cffafe; background: rgba(8, 145, 178, 0.12); font-size: 0.88rem; }
+.policy-change__rollback-of svg { flex: none; margin-top: 0.15rem; }
+.policy-change__closed { margin: 0; color: var(--gg-text-muted); font-size: 0.88rem; }
+.policy-change__rollback a, .policy-history a { color: #67e8f9; }
+.policy-history { display: grid; gap: 1.1rem; }
+.policy-history__chain { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0; padding: 0.8rem 1rem; border: 1px solid rgba(134, 239, 172, 0.35); border-radius: var(--gg-radius-sm); color: #dcfce7; background: rgba(22, 163, 74, 0.1); font-size: 0.88rem; }
+.policy-history__chain.is-broken { border-color: rgba(253, 164, 175, 0.45); color: #ffe4e6; background: rgba(225, 29, 72, 0.12); }
+.policy-history__chain svg { flex: none; margin-top: 0.15rem; }
+.policy-history__compare { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; color: var(--gg-text-muted); font-size: 0.84rem; }
+.policy-history__compare select { min-height: 34px; padding: 0.35rem 0.5rem; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: var(--gg-radius-sm); color: inherit; background: var(--gg-navy-950); font: inherit; }
+.policy-history__table td small { display: block; color: var(--gg-text-muted); }
+.policy-history__actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+@media (max-width: 680px) {
+  .policy-history__table thead { display: none; }
+  .policy-history__table, .policy-history__table tbody, .policy-history__table tr, .policy-history__table th, .policy-history__table td { display: block; width: 100%; }
+  .policy-history__table tr { padding: 0.6rem 0; border-bottom: 1px solid rgba(148, 163, 184, 0.15); }
+  .policy-history__table th, .policy-history__table td { padding: 0.15rem 0; border: 0; }
+  /* The change table labels its mobile cells "Before:" and "After:"; history rows are not a before/after. */
+  .policy-history__table td::before { content: none !important; }
+  .policy-history__table td:nth-of-type(1) { color: inherit; font-size: inherit; }
+}

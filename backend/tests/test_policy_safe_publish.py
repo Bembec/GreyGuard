@@ -224,7 +224,10 @@ def test_saved_tests_follow_every_new_draft_and_failing_ones_block_approval(worl
     with pytest.raises(policy_control.ApprovalRefused) as refused:
         approve(breaking)
     assert refused.value.code == "tests_failing"
-    rollback = policy_control.create_rollback_draft(published()["policy_id"], "author@x", org_id=OURS)
+    # A rollback draft (only to a version enforced before: archived) carries them too.
+    original = published()["policy_id"]
+    approve(submit(draft(weights={a: 9}, author="other@x")))
+    rollback = policy_control.create_rollback_draft(original, "author@x", org_id=OURS)
     assert policy_control.run_policy_tests(rollback["policy_id"], org_id=OURS)["total"] == 1
 
 

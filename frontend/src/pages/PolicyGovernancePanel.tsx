@@ -1,6 +1,6 @@
-import { FilePlus2, GitBranch, Plug, Save, Send, ShieldOff } from "lucide-react"
+import { FilePlus2, GitBranch, History, Plug, Save, Send, ShieldOff } from "lucide-react"
 import { useEffect, useState } from "react"
-import { Link } from "react-router-dom"
+import { Link, useNavigate } from "react-router-dom"
 
 import { ConfirmDialog } from "../components/ConfirmDialog"
 import { Panel } from "../components/page/Panel"
@@ -20,6 +20,7 @@ type Conflict = { action: string; severity: string; detail: string }
 export default function PolicyGovernancePanel() {
   const { sessionToken, administrator } = useAuth()
   const { pushToast } = useToast()
+  const navigate = useNavigate()
   const [versions, setVersions] = useState<Policy[]>([])
   const [draft, setDraft] = useState<Policy | null>(null)
   const [simulation, setSimulation] = useState<Record<string, unknown> | null>(null)
@@ -96,7 +97,10 @@ export default function PolicyGovernancePanel() {
       className="policy-governance"
       eyebrow="Change control"
       title="Policy versions and approvals"
-      actions={!draft && canEditPolicy && <button type="button" className="gg-button gg-button--primary" disabled={busy || !published} onClick={() => void create()}><FilePlus2 size={16} aria-hidden="true" />Create draft</button>}
+      actions={<>
+        <Link className="gg-button" to="/policies/history"><History size={16} aria-hidden="true" />Version history</Link>
+        {!draft && canEditPolicy && <button type="button" className="gg-button gg-button--primary" disabled={busy || !published} onClick={() => void create()}><FilePlus2 size={16} aria-hidden="true" />Create draft</button>}
+      </>}
     >
       <div className="gg-form">
         {loadError && <p className="gg-note gg-note--danger">{loadError}</p>}
@@ -155,7 +159,8 @@ export default function PolicyGovernancePanel() {
                 {policy.status === "PENDING_APPROVAL" && isPlatformAdmin && (
                   <Link className="gg-button gg-button--primary" to={`/policies/changes/${encodeURIComponent(policy.policy_id)}`}>Review to approve</Link>
                 )}
-                {policy.status === "ARCHIVED" && isPlatformAdmin && <button type="button" className="gg-button" disabled={busy} onClick={() => void call(`/policy-versions/${policy.policy_id}/rollback`, "POST", undefined, "Rollback draft created")}>Rollback draft</button>}
+                {/* A rollback draft opens in its change review, which shows exactly what it reverts (step 5). */}
+                {policy.status === "ARCHIVED" && isPlatformAdmin && <button type="button" className="gg-button" disabled={busy} onClick={() => void call<{ policy_id: string }>(`/policy-versions/${policy.policy_id}/rollback`, "POST", undefined, "Rollback draft created").then((created) => { if (created) navigate(`/policies/changes/${encodeURIComponent(created.policy_id)}`) })}>Rollback draft</button>}
                 {policy.status === "PENDING_APPROVAL" && isPlatformAdmin && <button type="button" className="gg-button" disabled={busy} onClick={() => void startRollout(policy)}><GitBranch size={14} aria-hidden="true" />Stage at 0%</button>}
               </div>
             </li>

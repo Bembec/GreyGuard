@@ -18,6 +18,7 @@ const REVIEW: Review = {
   checks: CHECKS,
   version: { ...label(3, "PENDING_APPROVAL"), change_summary: "Tighten email" }, published: label(2, "PUBLISHED"), base: label(2, "PUBLISHED"),
   against: "published", base_is_published: true, stale_note: null,
+  checks_apply: true, rollback_of: null, if_this_goes_wrong: { policy_id: "p2", version_number: 2 },
   rules: [
     { action: "send_email", kind: "decision", text: "`send_email` would be blocked (was allowed).", before: { decision: "ALLOW", risk_weight: 10 },
       after: { decision: "BLOCK", risk_weight: 10 }, effective_after: "BLOCK", more_restrictive: true },
@@ -245,5 +246,30 @@ describe("evidence on the review", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Export change record" }))
     await waitFor(() => expect(createObjectURL).toHaveBeenCalled())
     expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/policy-versions/p3/change-record") && (init as RequestInit).method === "POST")).toBe(true)
+  })
+
+  it("names the version to return to if the change goes wrong, with a link to the history", async () => {
+    serve(REVIEW)
+    renderPage()
+    const text = await screen.findByTestId("if-this-goes-wrong")
+    expect(text.textContent).toContain("version 2 (enforced now)")
+    expect(within(text).getByRole("link", { name: "version history" }).getAttribute("href")).toBe("/policies/history")
+  })
+
+  it("shows a rollback as a rollback, with what it returns to", async () => {
+    serve({ ...REVIEW, rollback_of: label(1, "ARCHIVED") })
+    renderPage()
+    expect((await screen.findByTestId("rollback-of")).textContent).toContain("rollback to version 1")
+  })
+
+  it("shows no checks on a published or archived version, only its status", async () => {
+    for (const status of ["PUBLISHED", "ARCHIVED"]) {
+      serve({ ...REVIEW, version: label(3, status), checks: { ...CHECKS, identical: true, can_approve: false, can_reject: false }, checks_apply: false, if_this_goes_wrong: null })
+      renderPage()
+      expect((await screen.findByTestId("closed-status")).textContent).toMatch(status === "PUBLISHED" ? /enforced now/ : /rollback draft/)
+      expect(screen.queryByText(/Identical to the published version/)).toBeNull()
+      expect(screen.queryByRole("button", { name: "Approve and publish" })).toBeNull()
+      cleanup()
+    }
   })
 })

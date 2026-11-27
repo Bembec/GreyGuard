@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { AlertTriangle, ArrowLeft, CheckCircle2, CircleHelp, Download, Fingerprint, GitCompare, GitMerge, XCircle } from "lucide-react"
+import { AlertTriangle, ArrowLeft, CheckCircle2, CircleHelp, Download, Fingerprint, GitCompare, GitMerge, History, Undo2, XCircle } from "lucide-react"
 import { useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 
@@ -201,6 +201,7 @@ export default function PolicyChangePage() {
         description={version.change_summary}
         actions={<>
           <button type="button" className="gg-button" disabled={exportRecord.isPending} onClick={() => exportRecord.mutate()}><Download size={16} aria-hidden="true" />Export change record</button>
+          <Link className="gg-button" to="/policies/history"><History size={16} aria-hidden="true" />Version history</Link>
           <Link className="gg-button" to="/policies"><ArrowLeft size={16} aria-hidden="true" />All policies</Link>
         </>}
         meta={
@@ -222,6 +223,20 @@ export default function PolicyChangePage() {
         <p className="policy-change__stale" role="alert"><AlertTriangle size={16} aria-hidden="true" /><span><strong>Based on an older version.</strong> {data.stale_note}</span></p>
       )}
 
+      {data.rollback_of && (
+        <p className="policy-change__rollback-of" data-testid="rollback-of"><Undo2 size={16} aria-hidden="true" /><span><strong>This is a rollback to version {data.rollback_of.version_number}.</strong> Approving it restores that version's rules. "What changes" below lists exactly what it reverts.</span></p>
+      )}
+
+      {!data.checks_apply ? (
+        <section className="policy-change__panel" aria-labelledby="checks-heading">
+          <h2 id="checks-heading">Status</h2>
+          <p className="policy-change__closed" data-testid="closed-status">
+            {version.status === "PUBLISHED" ? "This version is enforced now. Checks apply only to changes still waiting for approval."
+              : version.status === "ARCHIVED" ? "This version was enforced before and has since been replaced. It can be restored with a rollback draft from the version history."
+              : `This version is ${version.status.toLowerCase().replace("_", " ")}: it can no longer be approved.`}
+          </p>
+        </section>
+      ) : (
       <section className="policy-change__panel" aria-labelledby="checks-heading">
         <h2 id="checks-heading">Checks before approval</h2>
         <ChecksList checks={data.checks} />
@@ -261,8 +276,13 @@ export default function PolicyChangePage() {
         {!data.checks.can_approve && data.checks.approve_unavailable_reason && version.status === "PENDING_APPROVAL" && (
           <p className="policy-change__why"><CircleHelp size={14} aria-hidden="true" /><span><strong>Why can't I approve?</strong> {data.checks.approve_unavailable_reason}</span></p>
         )}
-        <p className="policy-change__rollback">If a published change goes wrong: open the previous version from Policies and create a rollback draft (it is approved like any change). To stop a tool or an agent at once, use emergency controls.</p>
+        <p className="policy-change__rollback" data-testid="if-this-goes-wrong">
+          {data.if_this_goes_wrong
+            ? <>If this change goes wrong after publishing: version {data.if_this_goes_wrong.version_number} (enforced now) stays in the <Link to="/policies/history">version history</Link>, and a rollback draft to it restores its rules. The rollback is approved like any change. To stop a tool or an agent at once, use emergency controls.</>
+            : <>Nothing is enforced yet, so there is no earlier version to return to. To stop a tool or an agent at once, use emergency controls.</>}
+        </p>
       </section>
+      )}
 
       <ConfirmDialog open={rejecting} title="Reject this change?" tone="warning" description="The version will not be published. Your reason is recorded and shown to its author."
         confirmLabel="Reject" busy={reject.isPending} confirmDisabled={note.trim().length < 3} onCancel={() => setRejecting(false)} onConfirm={() => reject.mutate()}>
